@@ -5,7 +5,8 @@ import csv
 import json
 import sqlite3
 import unittest
-from datetime import datetime, timezone
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -153,6 +154,8 @@ class CaptureFileTests(unittest.TestCase):
             {"packets": [{**packet, "metadata": 5}]},
             {"radio": {"registers": "00", "mhz": 24}},
             {"radio": "none"},
+            {"started": "yesterday"},
+            {"started": None},
         ):
             with self.subTest(change=change), self.assertRaises(CommandError):
                 import_text(json.dumps({**good, **change}), 0)
@@ -286,13 +289,18 @@ class CaptureCommandTests(AppTestCase):
         await self.assert_refused(f"capture export walk {path}", "--replace")
         await self.run_command(f"capture export walk {path} --replace")
         await self.assert_refused(f"capture import {path}", "exists; choose another")
+        # The first packet may come long after the start.
+        started = datetime.fromisoformat(document["started"]) - timedelta(minutes=5)
+        path.write_text(json.dumps({**document, "started": started.isoformat()}))
         before = await self.run_command("capture show walk")
         await self.run_command("project create other")
         self.assertEqual(
             await self.run_command(f"capture import {path}"),
             "Imported 6 packets as walk",
         )
-        self.assertEqual(await self.run_command("capture show walk"), before)
+        head, _, rows = (await self.run_command("capture show walk")).partition("\n")
+        self.assertEqual(rows, before.partition("\n")[2])
+        self.assertIn(f"{started:%Y-%m-%d %H:%M:%S} UTC", head)
         self.assertEqual(
             await self.run_command(f"capture import {path} --name again"),
             "Imported 6 packets as again",
@@ -429,7 +437,7 @@ class RecorderTests(AppTestCase):
         await self.until("0102")
         await asyncio.sleep(0.7)
         (path,) = Path(self.directory).glob("**/databases/*.sqlite3")
-        with sqlite3.connect(path) as database:
+        with closing(sqlite3.connect(path)) as database:
             rows = database.execute("SELECT direction, payload FROM records").fetchall()
         self.assertEqual(rows, [("rx", b"\1\2")])
 
@@ -471,7 +479,7 @@ class RecorderTests(AppTestCase):
         path = Path(self.directory) / "backup.db"
         await self.run_command("radio xmit 0304")
         await self.run_command(f"project export {path}")
-        with sqlite3.connect(path) as database:
+        with closing(sqlite3.connect(path)) as database:
             count = database.execute("SELECT COUNT(*) FROM records").fetchone()[0]
         self.assertEqual(count, 2)
 

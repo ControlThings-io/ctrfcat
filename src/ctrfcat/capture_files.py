@@ -86,6 +86,7 @@ def export_text(capture: Capture, packets: list[Packet], kind: str) -> str:
         "version": VERSION,
         "name": capture.name,
         "activity": capture.activity,
+        "started": _time(capture.started.timestamp()),
         "radio": capture.metadata.get("radio"),
         "summary": capture.radio.summary if capture.radio else None,
         "packets": [
@@ -104,7 +105,8 @@ def export_text(capture: Capture, packets: list[Packet], kind: str) -> str:
 def import_text(text: str, moment: float) -> tuple[dict[str, Any], list[Packet]]:
     """Return metadata and packets from an exported JSON file or lines of hex.
 
-    moment is the time given to packets from files that do not hold any.
+    The metadata may hold started, the time when the capture began. moment is the
+    time given to packets from files that do not hold any.
     """
     if text.lstrip().startswith("{"):
         try:
@@ -151,4 +153,7 @@ def _import_json(document: dict[str, Any]) -> tuple[dict[str, Any], list[Packet]
     }
     if "radio" in metadata and not read_radio(metadata["radio"]):
         raise ValueError("the radio settings are not complete")
+    if "started" in document:
+        started = datetime.fromisoformat(document["started"])
+        metadata["started"] = started.timestamp()
     return metadata, packets

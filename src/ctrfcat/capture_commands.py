@@ -264,7 +264,9 @@ class CaptureCommands(RadioApp):
         if not packets:
             raise CommandError(f"{path} contains no packets")
         name = name or NewCaptureName(str(metadata.get("name") or path.stem))
-        await self.recorder.store(name, {"activity": "import", **metadata}, packets)
+        started = metadata.pop("started", None)
+        metadata = {"activity": "import", **metadata}
+        await self.recorder.store(name, metadata, packets, started)
         return CommandResult.append(
             f"Imported {plural(len(packets), 'packet')} as {name}"
         )

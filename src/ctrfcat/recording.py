@@ -346,23 +346,28 @@ class Recorder:
         await self.backend.touch()
 
     async def store(
-        self, name: str, metadata: dict[str, Any], packets: list[Packet]
+        self,
+        name: str,
+        metadata: dict[str, Any],
+        packets: list[Packet],
+        started: float | None = None,
     ) -> None:
-        """Save a complete capture from elsewhere, such as an imported file."""
+        """Save a complete capture from elsewhere, such as an imported file.
+
+        started defaults to the time of the first packet.
+        """
         if name in {capture.name for capture in await self.captures()}:
             raise CommandError(f"Capture {name} exists; choose another with --name")
         records, connection = self.backend.records, self.backend.connection
         identifier = await records.start_session(PROTOCOL, {**metadata, "name": name})
-        if packets:
-            await self._write(identifier, packets)
-        moments = [packets[0].timestamp, packets[-1].timestamp] if packets else []
+        await self._write(identifier, packets)
         await records.end_session(identifier)
-        if moments:
-            await connection.execute(
-                "UPDATE record_sessions SET started_at = ?, ended_at = ? WHERE id = ?",
-                (*map(_iso, moments), identifier),
-            )
-            await connection.commit()
+        first = packets[0].timestamp if started is None else started
+        await connection.execute(
+            "UPDATE record_sessions SET started_at = ?, ended_at = ? WHERE id = ?",
+            (_iso(first), _iso(packets[-1].timestamp), identifier),
+        )
+        await connection.commit()
 
 
 async def complete_captures(context) -> list[CompletionItem]:
