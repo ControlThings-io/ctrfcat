@@ -487,6 +487,20 @@ class TransmitTests(unittest.TestCase):
                 self.assertFalse(handle.hung or handle.transmitting)
                 self.assertEqual(handle.mode, rflib.RFST_SIDLE)
 
+    def test_continuous_mode_after_a_packet(self):
+        """The firmware takes a finished packet for transmit mode (F29)."""
+        with simulated() as (dongle, handle):
+            dongle.makePktFLEN(4)
+            state = rflib.MARCSTATE
+            dongle.transmit(b"test")
+            rflib.RfCat.setRfMode(dongle, rflib.RFST_STX)
+            self.assertEqual(handle.memory[state], rflib.MARC_STATE_RX)
+            for _ in range(2):
+                dongle.setModeRX()
+                dongle.transmit(b"test")
+                dongle.setModeTX()
+                self.assertEqual(handle.memory[state], rflib.MARC_STATE_TX)
+
     def test_continuous_mode_is_guarded(self):
         """Neither a busy channel nor a packet can hang the firmware in TX mode."""
         with simulated() as (dongle, handle):
@@ -622,6 +636,38 @@ class HoppingTests(unittest.TestCase):
             self.assertFalse(dongle.check_hopping())
             with self.assertRaises(CommandError):
                 dongle.mac_SyncCell(7)
+
+    def test_a_dongle_that_joined_can_send(self):
+        """The firmware starts its timer without being asked, and too late."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmDRate(38400)
+            dongle.makePktFLEN(4)
+            for period, steps in ((300, 1), (1200, 1), (210, 2)):
+                dongle.setMACperiod(period)
+                dongle.mac_SyncCell()
+                with self.assertRaisesRegex(CommandError, "SYNCHED"):
+                    dongle.FHSSxmit(b"wait")
+                handle.sent.clear()
+                handle.inject(b"beacon")
+                moved = []
+
+                def poke(address, data, moved=moved):
+                    """Note the change, and let the timer reach its next cycle."""
+                    self.assertEqual(address, rflib.X_T2CT)
+                    moved.append(handle.memory[address] - data[0])
+
+                with patch.object(dongle, "poke", side_effect=poke):
+                    dongle.FHSSxmit(b"sent")
+                self.assertEqual(from_bits(handle.sent[0].bits)[-4:], b"sent")
+                self.assertEqual(len(moved), steps)
+                # The delays are the firmware's wait and the start of the beacon.
+                tick = dongle.hop_period() / 6 / 256
+                late = 33 + dongle.snapshot().airtime(0) * 1000
+                self.assertAlmostEqual((sum(moved) + 6) * tick, late, delta=tick)
+                # Once is enough.
+                with patch.object(dongle, "poke") as poke:
+                    dongle.FHSSxmit(b"next")
+                poke.assert_not_called()
 
 
 class SimulatorTests(unittest.TestCase):

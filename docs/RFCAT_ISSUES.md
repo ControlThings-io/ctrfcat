@@ -110,6 +110,7 @@ cosmetic or rare.
 | [F26](#f26) | Only CBC encrypts correctly | High | yes |
 | [F27](#f27) | An interrupted reception spoils the next packet | Medium | yes |
 | [F28](#f28) | A dongle that joins a hopping network does not stay in step | High | yes |
+| [F29](#f29) | After a packet, transmit mode does nothing | High | yes |
 
 ## Suggestions for a fork or for reports
 
@@ -780,6 +781,20 @@ runs only on the way from idle to receive mode.
 - ctrfcat: `Dongle.strobeModeReturn` goes through idle mode after each changed setting.
   `Dongle.transmit` does the same before a packet if another one is arriving.
 
+#### F29
+
+**After a packet, transmit mode does nothing.** `cc1111rf.c:91 TxMode`, `:612`
+
+`TxMode` returns at once if `rf_status` says that the radio transmits. The interrupt that
+sends each byte sets this value, but the end of a packet does not take it back. So the
+first `setModeTX()` after a packet leaves the radio in receive mode, without an error,
+until another packet arrives or another mode is set. On two YARD Stick Ones this happened
+each time after a short packet, but not after frames of 256 bytes or more. Leaving transmit mode has the same effect about
+half of the time.
+
+- Fix: compare with `MARCSTATE`, or restore `rf_status` when a packet ends.
+- ctrfcat: `Dongle.setRfMode` goes through idle mode first.
+
 ### Memory access
 
 #### F06
@@ -950,13 +965,14 @@ A 28-byte array is sent from index 1 with a length of 28.
 `cc1111rf.c:416`
 
 The timer interrupt calls `transmit`, which calls `usbProcessEvents`. If the main loop
-is handling USB at that moment, both work on the same buffers. Sending also takes 25 ms
-and the length of the packet. If that is longer than a timer cycle, the timer loses
+is handling USB at that moment, both work on the same buffers. Sending also takes 33 ms,
+where the source says 25, and the length of the packet. If that is longer than a timer cycle, the timer loses
 time, and nothing is left for the main loop.
 
-A YARD Stick One stopped answering three times within about a thousand packets: twice
-while it sent beacons, and once when it was asked for a register during a packet. Twice
-`dongle reset --usb` made it work again; the third time it had to be plugged in again.
+YARD Stick Ones stopped answering four times: three times when a script asked them for
+their state over and over while they sent beacons, and once when one was asked for a
+register during a packet. `dongle reset --usb` made them work again twice. The other
+times they had to be plugged in again.
 
 - Fix: only mark the packet as due in the interrupt, and send it from the main loop.
 - ctrfcat: shows a note when a cycle is too short for a packet, sends no command right
@@ -974,14 +990,20 @@ too early or too late. The rounds begin at different times too, and since they h
 hops (F08), the channels stop matching at the end of a shorter list. Of 100 packets
 between two YARD Stick Ones, 18 to 31 arrived with four channels, where 25 are chance.
 
+Even when it starts in the right cycle, it is 34 ms late. `begin_hopping` assumes that
+the beacon came at the beginning of a cycle, but the master waits 33 ms before it sends
+one. So the master has changed channels before the packets in the last cycles of the
+other dongle reach it. With 250 ms per channel, 10 of 20 arrived.
+
 The master also begins on whatever channel the radio had. So one of its beacons goes
 there, and one channel of the round gets none.
 
-- Fix: set `rf_MAC_timer` and `curChanIdx` from the received beacon, and tune to the
-  first channel in `begin_hopping`.
+- Fix: set `rf_MAC_timer` and `curChanIdx` from the received beacon, subtract the delay
+  in `begin_hopping`, and tune to the first channel there.
 - ctrfcat: `Dongle.mac_SyncCell` stops the timer in the cycle of the beacons first,
   `Dongle.setFHSSstate` starts on a hop channel, and rounds are as long as the list.
-  With 200 ms or more per channel, nearly all packets then arrive in both directions.
+  Before the first packet, `Dongle.FHSSxmit` moves the timer forward by the delay. With
+  300 ms per channel, 560 of 560 packets then arrived, in both directions.
 
 ### USB
 

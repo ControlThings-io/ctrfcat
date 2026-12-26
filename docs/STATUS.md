@@ -7,7 +7,7 @@ Last reconciled: 2026-12-26, with the first pull request.
 - ctrfcat 0.1.0 is complete as a first version: every method of RfCat's `d` object has a
   command or a reason for leaving it out, in the terminal UI, web UI, and CLI.
 - It isn't published. PyPI and the `pypi` environment on GitHub aren't set up.
-- `docs/RFCAT_ISSUES.md` describes 43 defects in RfCat's library and 28 in its
+- `docs/RFCAT_ISSUES.md` describes 43 defects in RfCat's library and 29 in its
   firmware. Nothing has been reported upstream; that decision is the owner's.
 
 ## Validation

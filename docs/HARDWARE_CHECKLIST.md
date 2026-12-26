@@ -56,7 +56,8 @@ firmware `r0606` on Linux.
 - [x] Two dongles hop together after `hop sync` and `hop set state SYNCINGMASTER`, and
   `hop xmit` works in both directions (F28).
 - [x] CBC and CBC-MAC match OpenSSL. The other modes don't (F26).
-- [ ] Both dongles hop together for an hour.
+- [ ] Both dongles hop together for an hour. Nine minutes worked, with two packets lost
+  of 3620 in each direction.
 
 ## Other systems and dongles
 

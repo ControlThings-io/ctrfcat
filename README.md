@@ -403,7 +403,7 @@ and other devices can't read what RfCat's firmware does in the other modes.
 
 Hopping changes channels on the dongle's timer, in steps of `modem set chanspc` above
 `radio set freq`. To let two dongles hop together, give both the same settings,
-`packet set flen 28`, and `hop set period 250`. Enter `hop sync` on one, then
+`packet set flen 28`, and `hop set period 300`. Enter `hop sync` on one, then
 `hop set state SYNCINGMASTER` on the other. `hop get state` on the first shows SYNCHED
 once it has heard the other. After that, `hop xmit` works in both directions.
 

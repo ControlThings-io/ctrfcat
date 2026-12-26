@@ -27,9 +27,16 @@ QUEUE_OFFSET = 17
 QUEUE_STEP = rflib.RF_MAX_TX_CHUNK + 1
 QUEUE_MARK = 16
 # The timer cycle in which a hopping master sends a beacon, and the milliseconds that
-# the firmware waits before it sends anything while it hops.
+# the firmware waits before it sends anything while it hops. It means to wait 25, but
+# two dongles took 33.
 BEACON_CYCLE = 1
-SENDING_DELAY = 25
+SENDING_DELAY = 33
+# The timer counts a cycle down from here. A joining dongle corrects its count by the
+# first number, and ctrfcat leaves at least the second, since the count goes on while
+# a command is on its way.
+CYCLE_TICKS = 256
+JOINING_TICKS = 6
+SPARE_TICKS = 32
 # What the firmware logs after a packet, and the seconds that one may take at most.
 SENT = "FHSSxmit done"
 SENDING_MARGIN = 1
@@ -49,6 +56,8 @@ class Hopping(rflib.RfCat):
     _logged: Callable[[float, str], bool]
     # Whether the hop timer runs, as far as known.
     hopping = False
+    # Whether the firmware may have started the timer by itself, which is then late.
+    _joining = False
     _hop_index = 0
     _queue = 0
     # The last known time per channel, in milliseconds.
@@ -148,14 +157,17 @@ class Hopping(rflib.RfCat):
             raise CommandError("RfCat's firmware does not evaluate cell IDs")
         self.setFHSSstate(rflib.FHSS_STATE_NONHOPPING)
         self._align_timer()
+        self._empty_queue()
         self._tune_to_position()
-        return self.setFHSSstate(rflib.FHSS_STATE_SYNCHING)
+        reply = self.setFHSSstate(rflib.FHSS_STATE_SYNCHING)
+        self._joining = True
+        return reply
 
     def startHopping(self):
         """Start the hop timer on the channel where the list goes on."""
         self._tune_to_position()
         reply = super().startHopping()
-        self.hopping = True
+        self.hopping, self._joining = True, False
         return reply
 
     def stopHopping(self):
@@ -177,7 +189,7 @@ class Hopping(rflib.RfCat):
             self._empty_queue()
             self._tune_to_position()
         reply = super().setFHSSstate(state)
-        self.hopping = starts
+        self.hopping, self._joining = starts, False
         return reply
 
     def _tune_to_position(self) -> None:
@@ -202,6 +214,24 @@ class Hopping(rflib.RfCat):
             if self.getMACdata()[2] == BEACON_CYCLE:
                 return
 
+    def _catch_up(self) -> None:
+        """Correct the timer of a dongle that has joined, before it sends.
+
+        The firmware starts it as if the master sent its beacon at the beginning of a
+        cycle. So it runs late by the time that passes before a beacon is on the air,
+        and packets in the last cycle would miss the master, which has moved on.
+        """
+        cycle, _ = self.hop_cycle()
+        delay = SENDING_DELAY + self.snapshot().airtime(0) * 1000
+        late = delay * CYCLE_TICKS / cycle - JOINING_TICKS
+        deadline = time.monotonic() + self._period / 1000 + SENDING_MARGIN
+        while late >= 1 and time.monotonic() < deadline:
+            count = self.peek(rflib.X_T2CT)[0]
+            step = min(round(late), count - SPARE_TICKS)
+            if step > 0:
+                self.poke(rflib.X_T2CT, bytes([count - step]))
+                late -= step
+
     def FHSSxmit(self, data):
         """Send one packet while hopping, or explain why it cannot be sent.
 
@@ -213,6 +243,9 @@ class Hopping(rflib.RfCat):
                 f"A packet sent while hopping holds at most {rflib.RF_MAX_TX_CHUNK} "
                 "bytes"
             )
+        if self._joining and self.check_hopping():
+            self._catch_up()
+            self._joining = False
         # As few commands as possible, for the reason in setFHSSstate.
         if not self.hopping or self.getMACdata()[0] not in SENDING_STATES:
             raise CommandError(

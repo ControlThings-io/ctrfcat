@@ -23,7 +23,9 @@ from support import AppTestCase, eventually
 from usb.core import find
 
 FREQUENCY = os.environ.get("CTRFCAT_FREQ", "433.92M")
-# Two sync words and a wide enough filter let no noise through and lose no packets.
+# The filter is wide enough to lose no packets. Two sync words alone let noise start a
+# packet every few minutes, since two of their bits may be wrong, and a real packet that
+# arrives then is lost. So the preamble is checked too.
 LINK = (
     "hop stop",
     "radio config load fsk-868",
@@ -35,6 +37,7 @@ LINK = (
     "modem set chanbw 200k",
     "modem set syncmode 30_of_32",
     "packet set crc off",
+    "packet set pqt 2",
 )
 SLOW = ("modem set drate 1200", "packet set flen 250")
 CODE = "11101000111011101000100011101000111010001000100011101110"
@@ -220,6 +223,11 @@ class HardwareTests(AppTestCase):
             levels.append(await level())
             await self.first("radio stop")
         self.assertEqual(levels, sorted(levels))
+        # The firmware ignores transmit mode after a packet (F29).
+        for _ in range(5):
+            await self.first("radio xmit 01", "radio set mode tx --confirm")
+            self.assertGreater(await level(), levels[1])
+            await self.first("radio stop")
         self.assertGreater(levels[-1] - levels[0], 15)
         self.assertLess(await level(), levels[0] - 10)
 
@@ -228,8 +236,11 @@ class HardwareTests(AppTestCase):
         await self.first("radio set cca 3 --absthresh 7")
         await self.second("radio set power 0x60", "radio set mode tx --confirm")
         await asyncio.sleep(0.1)
-        with self.assertRaisesRegex(Exception, "channel was busy"):
-            await self.first("radio xmit 01")
+        try:
+            text = await self.first("radio xmit 01")
+        except CommandError as error:
+            text = str(error)
+        self.assertIn("channel was busy", text, self.first.dongle.getDebugCodes())
         await self.second("radio stop")
         await asyncio.sleep(0.1)
         # Another device nearby may transmit at the same time.
@@ -249,8 +260,10 @@ class HardwareTests(AppTestCase):
             await self.first(f"radio set freq {base + shift:.0f}")
             await self.second("radio set fsoffset 0")
             adjusting = asyncio.create_task(self.second("radio adjust fsoffset"))
-            await asyncio.sleep(0.1)
-            await self.first("radio xmit text:HALLO")
+            # A packet of a few milliseconds can pass between two measurements.
+            while not adjusting.done():
+                await asyncio.sleep(0.1)
+                await self.first("radio xmit text:HALLO")
             await adjusting
             results.append(self.second.dongle.settings.fsoffset)
         self.assertAlmostEqual(results[1] - results[0], 30000, delta=5000)
@@ -301,7 +314,7 @@ class HardwareTests(AppTestCase):
     async def test_hopping(self):
         """A dongle joins a master, and packets arrive in both directions."""
         await self.both("packet set flen 28", "hop set channels 1,5,9,13")
-        await self.both("hop set period 250")
+        await self.both("hop set period 300")
         await self.second("hop sync")
         for _ in range(3):
             # The master sends one beacon on each channel, which may be lost.
@@ -322,7 +335,7 @@ class HardwareTests(AppTestCase):
             heard = await receiver.heard(0.5)
             with self.subTest(sender=sender.index):
                 self.assertEqual(channels, {1, 5, 9, 13})
-                self.assertGreater(sum(payload in heard for payload in sent), 14)
+                self.assertGreater(sum(payload in heard for payload in sent), 17)
         await self.both("hop stop")
         await self.both(*LINK)
         await self.assert_link()

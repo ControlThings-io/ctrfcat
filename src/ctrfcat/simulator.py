@@ -50,6 +50,8 @@ HOP_STATE = 0xFC21
 HOP_FORMAT = "<BHHHHHHHHBBH"
 # Address of the two places for packets that wait for a hop, each with a length byte.
 HOP_QUEUE = 0xF800
+# What the hop timer counts down from after a packet that lets the dongle join.
+JOINING_COUNT = 250
 QUEUE_STEP = rflib.RF_MAX_TX_CHUNK + 1
 SWEEPING = 0x41
 # Seconds from the end of a request to the start of its answer.
@@ -297,6 +299,8 @@ class SimulatedDongle:
         self.memory[USBADDR] = 5
         self.memory[rflib.X_T2PR] = 0xDC
         self.mode = const.RFST_SRX
+        # What the firmware remembers as the radio's state, also after a packet.
+        self._status = const.RFST_SRX
         self.codes = [0, 0]
         self.aes = 0
         self.streamed = False
@@ -401,7 +405,7 @@ class SimulatedDongle:
     def inject(self, payload: bytes) -> None:
         """Deliver a received packet regardless of the radio settings."""
         with self._lock:
-            self._reply(const.APP_NIC, const.NIC_RECV, payload)
+            self._deliver(payload)
             self._lock.notify_all()
 
     @property
@@ -489,7 +493,10 @@ class SimulatedDongle:
             self._poke(int.from_bytes(data[:2], "little"), data[2:])
             return b"\0\0"
         if cmd == const.SYS_CMD_RFMODE:
-            self.mode = data[0]
+            if data[0] == self._status == const.RFST_STX:
+                # The firmware believes that it transmits already.
+                return data
+            self.mode = self._status = data[0]
             self._strobe(self.mode)
         elif cmd == const.SYS_CMD_CLEAR_CODES:
             self.codes = [0, 0]
@@ -696,6 +703,7 @@ class SimulatedDongle:
         if self._packet and now >= self._packet[1]:
             signal, self._packet = self._packet[0], None
             self._strobe(self.mode)
+            self._status = const.RFST_STX
             self._reply(const.APP_NIC, const.NIC_XMIT, b"\x01")
             self._transmit(signal)
         if self._late and now >= self._late[0]:
@@ -731,7 +739,17 @@ class SimulatedDongle:
         if self._receiving and not self.sweep:
             payload = received(signal, self.radio, self.noise)
             if payload is not None:
-                self._reply(const.APP_NIC, const.NIC_RECV, payload)
+                self._deliver(payload)
+
+    def _deliver(self, payload: bytes) -> None:
+        """Pass a packet to the host, and join the network that it came from."""
+        if self.mac[0] == const.FHSS_STATE_SYNCHING:
+            self.mac[0] = const.FHSS_STATE_SYNCHED
+            self.memory[rflib.X_T2CT] = JOINING_COUNT
+            self._debug("network packet(sync)")
+            self._run_timer(True)
+        self._status = const.RFST_SRX
+        self._reply(const.APP_NIC, const.NIC_RECV, payload)
 
     def _level(self, freq: float, width: float) -> float:
         """Return the signal strength around a frequency, in dBm."""

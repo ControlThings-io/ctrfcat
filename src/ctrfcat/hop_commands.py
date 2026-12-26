@@ -29,13 +29,16 @@ from ctrfcat.units import (
 PERIODS = (
     ("10", "Fast hopping"),
     ("100", "Ten channels per second"),
-    ("250", "Leaves time to send short packets"),
+    ("300", "Leaves time to send short packets"),
     ("400", "Longest stay per channel under US rules"),
 )
 
 
 # Timer cycles per channel that hop xmit needs.
 FEWEST_CYCLES = 3
+# Milliseconds of a cycle that should remain after a packet. Two dongles stay in step
+# until their clocks differ by this much, which takes minutes.
+SPARE_TIME = 5
 
 
 class ChannelList(tuple):
@@ -137,12 +140,13 @@ def timing_notes(dongle: Dongle) -> list[str]:
         return notes
     cycle, needed = dongle.hop_cycle()
     threshold = dongle.getMACdata()[1]
-    if cycle < needed:
-        period = ceil(needed * max(threshold, FEWEST_CYCLES) / 10) * 10
+    if cycle < needed + SPARE_TIME:
+        period = needed + SPARE_TIME
+        period = ceil(period * max(threshold, FEWEST_CYCLES) / 10 + 0.1) * 10
         notes.append(
-            f"Sending a packet takes {needed:.0f} ms, but a timer cycle only "
-            f"{cycle:.0f} ms. Dongles that send would fall out of step and may stop "
-            f"answering; use hop set period {period} or more to send"
+            f"Sending a packet takes {needed:.0f} ms, which is too long for a timer "
+            f"cycle of {cycle:.0f} ms. Dongles that send would fall out of step and "
+            f"may stop answering; use hop set period {period} or more to send"
         )
     if threshold < FEWEST_CYCLES:
         notes.append(

@@ -675,6 +675,17 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
 
     # Radio traffic -----------------------------------------------------------
 
+    def setRfMode(self, rfmode, parms=b""):
+        """Set the mode, and leave the last one first if the radio is to transmit.
+
+        The firmware remembers a finished packet as transmit mode, so it would take
+        this for the mode that it is in, and send nothing.
+        """
+        if rfmode == rflib.RFST_STX:
+            idle = bytes([rflib.RFST_SIDLE])
+            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_RFMODE, idle)
+        return super().setRfMode(rfmode, parms)
+
     def setModeTX(self):
         """Transmit until another mode is set.
 

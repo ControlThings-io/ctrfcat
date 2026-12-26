@@ -261,8 +261,8 @@ class HopTests(AppTestCase):
         """A note says from which period on packets fit into the timer's cycles."""
         await self.start("packet set flen 28", "modem set drate 38.4k")
         text = await self.run_command("hop set period 100")
-        self.assertRegex(text, r"takes \d+ ms, but a timer cycle only 16 ms")
-        period = re.search(r"hop set period (\d+)", text)[1]
+        self.assertRegex(text, r"takes 4\d ms, .* cycle of 16 ms")
+        period = re.search(r"period\s+(\d+)\s+or more", text)[1]
         self.assertNotIn("Note", await self.run_command(f"hop set period {period}"))
         self.assertNotIn("Note", await self.run_command("hop set state SYNCHED"))
         self.assertIn(
