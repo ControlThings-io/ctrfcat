@@ -257,6 +257,8 @@ class CorrectionTests(unittest.TestCase):
                 off = replace(signal, freq=signal.freq + error)
                 threading.Timer(0.05, handle.air, (off,)).start()
                 self.assertAlmostEqual(meter.measure(dongle, 5), error, delta=800)
+                # The simulator delivers a packet while its signal is still there.
+                wait_until(lambda: not handle._on_air)
             self.assertEqual(dongle.waiting, 3)
 
     def test_deviation_and_filter_calculation(self):
