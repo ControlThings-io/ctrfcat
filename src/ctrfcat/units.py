@@ -188,6 +188,20 @@ class Word(Integer):
     minimum, maximum = 0, 0xFFFF
 
 
+class BlockLength(Integer):
+    """A receive length that the firmware supports."""
+
+    label = "length"
+    minimum, maximum = 1, 512
+
+
+class PreambleQuality(Integer):
+    """The preamble quality threshold, in steps of four bits."""
+
+    label = "preamble quality"
+    minimum, maximum = 0, 7
+
+
 class SyncWord(int):
     """A 16-bit sync word, always written in hexadecimal."""
 
@@ -215,6 +229,11 @@ def format_frequency(value: float) -> str:
     return f"{value / 1e6:.6f} MHz"
 
 
+def format_megahertz(value: float) -> str:
+    """Return a frequency for tables and charts in MHz, without the unit."""
+    return f"{value / 1e6:.3f}"
+
+
 def format_hertz(value: float) -> str:
     """Return a bandwidth, spacing, or offset in the most readable unit."""
     size = abs(value)
@@ -233,6 +252,11 @@ def format_baud(value: float) -> str:
 def format_dbm(value: float | None) -> str:
     """Return a signal level, or a dash when none was measured."""
     return "-" if value is None else f"{value:.1f} dBm"
+
+
+def format_milliseconds(value: float) -> str:
+    """Return a time span given in milliseconds."""
+    return f"{_trim(value, 3)} ms"
 
 
 def format_seconds(value: float) -> str:

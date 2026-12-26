@@ -1,0 +1,305 @@
+"""Commands for frequency hopping, which the firmware times by itself."""
+
+import rflib
+from ctui import (
+    Argument,
+    CommandResult,
+    CommandValidationError,
+    CompletionItem,
+    command,
+)
+
+from ctrfcat.core import RadioApp, complete_payloads
+from ctrfcat.dongle import Dongle
+from ctrfcat.formatting import Packet, aligned, encoded, packet_line, plural
+from ctrfcat.options import HopState
+from ctrfcat.payloads import Payload
+from ctrfcat.suggestions import Choice, Option, Suggestions, measured
+from ctrfcat.units import (
+    Byte,
+    Integer,
+    Milliseconds,
+    format_frequency,
+    format_milliseconds,
+)
+
+PERIODS = (
+    ("10", "Fast hopping"),
+    ("100", "Ten channels per second"),
+    ("400", "Longest stay per channel under US rules"),
+)
+
+
+class ChannelList(tuple):
+    """Channel numbers such as 1,5,9-13, in hopping order."""
+
+    label = "channels"
+
+    def __new__(cls, text):
+        """Parse numbers and ranges from 0 to 255."""
+        if not isinstance(text, str):
+            return super().__new__(cls, text)
+        channels: list[int] = []
+        try:
+            for part in text.split(","):
+                first, separator, last = part.strip().partition("-")
+                start = int(first, 0)
+                end = int(last, 0) if separator else start
+                step = 1 if end >= start else -1
+                channels += range(start, end + step, step)
+        except ValueError as error:
+            raise CommandValidationError(cls.expected()) from error
+        if not 1 <= len(channels) <= 255 or not all(0 <= x <= 255 for x in channels):
+            raise CommandValidationError(cls.expected())
+        return super().__new__(cls, channels)
+
+    @staticmethod
+    def expected() -> str:
+        """Return the message shown when text cannot be parsed."""
+        return "channels must be 1 to 255 numbers from 0 to 255, such as 1,5,9-13"
+
+    def __str__(self) -> str:
+        """Return the list with ranges written short."""
+        parts: list[list[int]] = []
+        for channel in self:
+            if parts and channel == parts[-1][-1] + 1:
+                parts[-1].append(channel)
+            else:
+                parts.append([channel])
+        return ",".join(
+            f"{part[0]}-{part[-1]}" if len(part) > 2 else ",".join(map(str, part))
+            for part in parts
+        )
+
+
+class Threshold(Integer):
+    """Timer cycles per channel; rflib's FHSS_SET_MAC_THRESHOLD."""
+
+    label = "threshold"
+    minimum, maximum = 1, 255
+
+
+class HopSetting(Choice):
+    """A hopping value that can be read."""
+
+    label = "hop setting"
+    options = (
+        Option("channels", "Channels", "Hop list, in order"),
+        Option("state", "State", "Role in the hopping network"),
+        Option("period", "Period", "Time on each channel"),
+        Option("threshold", "Threshold", "Timer cycles per channel"),
+    )
+
+
+def _suggest_channels(context) -> list[CompletionItem]:
+    """Suggest hop lists, with the frequencies they mean."""
+    dongle = context.app.connection.dongle
+    radio = dongle.settings if dongle else None
+    items = []
+    for text, words in (
+        ("0-24", "25 channels, the US minimum for signals of 250 kHz or more"),
+        ("0-49", "50 channels, the US minimum for narrower signals"),
+    ):
+        if radio:
+            last = radio.freq + ChannelList(text)[-1] * radio.chanspc
+            words += f"; up to {last / 1e6:.3f} MHz"
+        items.append(CompletionItem(text, words))
+    return items
+
+
+class HopCommands(RadioApp):
+    """The hop command group."""
+
+    async def _hopping(self) -> dict[str, tuple[str, str]]:
+        """Return label and text of everything known about hopping."""
+
+        def work(dongle: Dongle) -> tuple:
+            """Read hop list, state, and timing."""
+            channels, _ = dongle.getChannels()
+            return (
+                dongle.getMACdata(),
+                channels,
+                dongle.hop_period(),
+                dongle.hopping,
+                dongle.snapshot(),
+            )
+
+        data, channels, period, running, radio = await self.operate(work)
+        state, threshold, _, _, hops, index = data[:6]
+        text = HopState.describe(state)
+        return {
+            "running": ("Hopping", "yes" if running else "no"),
+            "state": ("State", HopState.named(state) + (f"  ({text})" if text else "")),
+            "period": ("Period", f"{format_milliseconds(period)} on each channel"),
+            "threshold": ("Threshold", f"{plural(threshold, 'cycle')} per channel"),
+            "channels": ("Channels", str(ChannelList(channels)) if channels else "-"),
+            "count": ("List length", f"{len(channels)}, {hops} hops per round"),
+            "position": ("Position", str(index)),
+            "frequency": ("Frequency", format_frequency(radio.carrier)),
+        }
+
+    @command(name="hop status", result_title="Hop status", record_history=False)
+    async def hop_status(self):
+        """Show whether the radio hops, how fast, and over which channels."""
+        return aligned((await self._hopping()).values())
+
+    @command(
+        name="hop get",
+        arguments={"setting": HopSetting.argument("Value to read; all if omitted")},
+    )
+    async def hop_get(self, setting: HopSetting | None = None):
+        """Read one hopping value, or all that can be set."""
+        rows = await self._hopping()
+        names = [setting] if setting else [item.name for item in HopSetting.options]
+        return CommandResult.append(aligned(rows[name] for name in names))
+
+    @command(
+        name="hop set channels",
+        arguments={
+            "channels": Argument(
+                "Channel numbers in order, such as 1,5,9-13",
+                completer=Suggestions(_suggest_channels),
+            )
+        },
+    )
+    async def hop_set_channels(self, channels: ChannelList):
+        """Set the hop list; a channel is one step of modem set chanspc."""
+        hops = await self.operate(Dongle.load_channels, list(channels))
+        text = f"Channels: {channels}  ({plural(len(channels), 'channel')}"
+        if hops % len(channels):
+            text += (
+                f"; the firmware makes {hops} hops per round, so the first "
+                f"{hops % len(channels)} come up once more"
+            )
+        return CommandResult.append(f"{text})")
+
+    @command(
+        name="hop set state",
+        arguments={"state": HopState.argument("Role in the hopping network")},
+    )
+    async def hop_set_state(self, state: HopState):
+        """Set the role; the last three states also start the hop timer."""
+        await self.operate(Dongle.setFHSSstate, state.value)
+        return CommandResult.append(f"State: {state}  ({state.option.help})")
+
+    @command(
+        name="hop set period",
+        arguments={
+            "dwell": Argument(
+                "Time on each channel, such as 100 or 0.4s",
+                completer=measured(Milliseconds, format_milliseconds, PERIODS),
+            )
+        },
+    )
+    async def hop_set_period(self, dwell: Milliseconds):
+        """Set the time per channel, as closely as the chip's timer allows."""
+
+        def work(dongle: Dongle) -> float:
+            """Set the timer and return the period that results."""
+            dongle.setMACperiod(dwell, dongle.mhz)
+            return dongle.hop_period()
+
+        actual = await self.operate(work)
+        text = f"Period: {format_milliseconds(actual)} on each channel"
+        if format_milliseconds(actual) != format_milliseconds(dwell):
+            text += f"  (nearest step to {format_milliseconds(dwell)})"
+        return CommandResult.append(text)
+
+    @command(
+        name="hop set threshold",
+        arguments={"value": Argument("Timer cycles per channel, 1 to 255")},
+    )
+    async def hop_set_threshold(self, value: Threshold):
+        """Set timer cycles per channel, which multiply the time on each."""
+
+        def work(dongle: Dongle) -> float:
+            """Set the threshold and return the period that results."""
+            dongle.setMACthreshold(value)
+            return dongle.hop_period()
+
+        period = await self.operate(work)
+        return CommandResult.append(
+            f"Threshold: {plural(value, 'cycle')} per channel, "
+            f"{format_milliseconds(period)} each"
+        )
+
+    @command(name="hop start")
+    async def hop_start(self):
+        """Hop through the channels on the timer's schedule.
+
+        The radio keeps its state. Use hop set state SYNCHED or SYNC_MASTER to send
+        packets while it hops.
+        """
+        await self.operate(Dongle.startHopping)
+        rows = await self._hopping()
+        return CommandResult.append(
+            f"Hopping: {rows['channels'][1]}, {rows['period'][1]}"
+        )
+
+    @command(name="hop stop")
+    async def hop_stop(self):
+        """Stay on one channel, and let normal transmissions work again."""
+
+        def work(dongle: Dongle) -> float:
+            """Stop the timer, leave the hopping state, and return the frequency."""
+            dongle.stopHopping()
+            dongle.setFHSSstate(rflib.FHSS_STATE_NONHOPPING)
+            return dongle.snapshot().carrier
+
+        carrier = await self.operate(work)
+        return CommandResult.append(
+            f"Hopping stopped on {format_frequency(carrier)}; radio set channel 0 "
+            "returns to the base frequency"
+        )
+
+    @command(name="hop next")
+    async def hop_next(self):
+        """Move to the next channel of the list by hand."""
+        await self.operate(Dongle.nextChannel)
+        radio = await self.operate(Dongle.snapshot)
+        return CommandResult.append(
+            f"Channel: {radio['CHANNR']}, {format_frequency(radio.carrier)}"
+        )
+
+    @command(
+        name="hop change", arguments={"channel": Argument("Channel number, 0 to 255")}
+    )
+    async def hop_change(self, channel: Byte):
+        """Move to a channel at once, also one that is not on the list."""
+        await self.operate(Dongle.changeChannel, channel)
+        radio = await self.operate(Dongle.snapshot)
+        return CommandResult.append(
+            f"Channel: {channel}, {format_frequency(radio.carrier)}"
+        )
+
+    @command(name="hop sync")
+    async def hop_sync(self):
+        """Wait on one channel, and start hopping when a packet arrives.
+
+        Set the same channels and period as the network first.
+        """
+        await self.operate(Dongle.mac_SyncCell)
+        radio = await self.operate(Dongle.snapshot)
+        return CommandResult.append(
+            f"Waiting for a packet on {format_frequency(radio.carrier)}; hop status "
+            "shows when hopping started"
+        )
+
+    @command(
+        name="hop xmit",
+        arguments={
+            "data": Argument(
+                "Bytes as hex, text:..., or bits:..., up to 240",
+                completer=complete_payloads,
+            )
+        },
+    )
+    async def hop_xmit(self, data: Payload):
+        """Queue a packet, which the firmware sends right after the next hop."""
+        frame = encoded(self.encoding, data)
+        packet = Packet(frame, 0, "tx", {"hopping": True})
+        _, packet.timestamp = await self.operate(Dongle.FHSSxmit, frame)
+        await self.record(packet)
+        if self.jobs.show_sent(packet):
+            return CommandResult.success()
+        return CommandResult.append(f"{packet_line(packet, self.encoding)}  (queued)")

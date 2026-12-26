@@ -16,6 +16,7 @@ from ctrfcat import options
 from ctrfcat.registers import BASE, BY_NAME, SIZE, WRITABLE_SIZE
 from ctrfcat.units import (
     Baud,
+    BlockLength,
     Byte,
     Frequency,
     Hertz,
@@ -64,6 +65,12 @@ def signed(byte: int) -> int:
 def rssi_dbm(byte: int) -> float:
     """Return an RSSI register value in dBm at the antenna input."""
     return signed(byte) / 2 - RSSI_OFFSET
+
+
+def band_text(bands: tuple[tuple[float, float], ...]) -> str:
+    """Return frequency ranges in words."""
+    ranges = ", ".join(f"{low / 1e6:g}-{high / 1e6:g}" for low, high in bands)
+    return f"{ranges} MHz"
 
 
 class RadioSettings:  # pylint: disable=too-many-public-methods
@@ -238,17 +245,21 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
             f"{options.Modulation.named(self.modulation)} {format_baud(self.drate)}"
         )
 
+    @property
+    def bands(self) -> tuple[tuple[float, float], ...]:
+        """Return the frequency ranges TI specifies, or nothing when unknown."""
+        known = len(self.registers) == SIZE
+        return BANDS.get(self["PARTNUM"] >> 4, ()) if known else ()
+
     def advice(self) -> list[str]:
         """Return combinations that will not work, or not well, and why."""
         notes = []
         name = options.Modulation.named(self.modulation)
-        known = len(self.registers) == SIZE
-        bands = BANDS.get(self["PARTNUM"] >> 4) if known else None
+        bands = self.bands
         if bands and not any(low <= self.carrier <= high for low, high in bands):
-            ranges = ", ".join(f"{low / 1e6:g}-{high / 1e6:g}" for low, high in bands)
             notes.append(
                 f"{format_frequency(self.carrier)} is outside the ranges TI specifies "
-                f"({ranges} MHz); reception and output may be poor or absent"
+                f"({band_text(bands)}); reception and output may be poor or absent"
             )
         low, high = DRATE_LIMITS.get(self.modulation, (0, 1e9))
         # Rounding puts a requested 500 kBd slightly above the limit.
@@ -387,10 +398,29 @@ def _show_length(radio: RadioSettings) -> str:
     return f"fixed, {radio.length} bytes"
 
 
+def _parse_length(value: dict[str, Any]) -> dict[str, Any]:
+    """Return a saved packet length, or raise when it is not usable."""
+    limit = {"fixed": BlockLength.maximum, "variable": 0xFF}[value["mode"]]
+    if not 1 <= int(value["bytes"]) <= limit:
+        raise ValueError(f"the length must be 1 to {limit} bytes")
+    return {"mode": value["mode"], "bytes": int(value["bytes"])}
+
+
 def _apply_length(dongle: Any, value: dict[str, Any]) -> None:
     """Set fixed or variable packet length from a saved value."""
     make = dongle.makePktVLEN if value["mode"] == "variable" else dongle.makePktFLEN
-    make(int(value["bytes"]))
+    make(value["bytes"])
+
+
+def _parse_cca(value: dict[str, int]) -> dict[str, int]:
+    """Return saved clear channel settings, or raise when one is not possible."""
+    kinds = {
+        "mode": options.CcaMode,
+        "absthresh": options.CarrierThreshold,
+        "relthresh": options.CarrierRise,
+        "magn": options.AgcTarget,
+    }
+    return {name: kind(value[name]).value for name, kind in kinds.items()}
 
 
 def _switch(register: str, field: str, inverted: bool = False) -> dict[str, Callable]:
@@ -472,7 +502,7 @@ SETTINGS = {
             "When transmitting is allowed, and carrier-sense thresholds",
             lambda radio: radio.cca,
             _show_cca,
-            dict,
+            _parse_cca,
             lambda dongle, value: dongle.setEnableCCA(**value),
         ),
         Setting(
@@ -641,7 +671,7 @@ SETTINGS = {
             "Fixed or variable length, and its limit",
             _length,
             _show_length,
-            dict,
+            _parse_length,
             _apply_length,
         ),
         Setting(

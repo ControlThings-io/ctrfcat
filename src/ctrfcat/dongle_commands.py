@@ -1,0 +1,408 @@
+"""Commands for the hardware itself: find, start, inspect, reset, and stop it."""
+
+import asyncio
+import struct
+import time
+
+import rflib
+from ctui import Argument, CommandError, CommandResult, command
+
+from ctrfcat.core import RadioApp
+from ctrfcat.discovery import (
+    UsbId,
+    choose,
+    complete_dongles,
+    describe_dongles,
+    find_dongles,
+)
+from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
+from ctrfcat.formatting import aligned, clock, plural
+from ctrfcat.options import USB_COMMANDS, UsbApp, usb_commands
+from ctrfcat.payloads import Payload, hex_lines
+from ctrfcat.profiles import LAST_PROFILE, compare_profiles, describe_profile
+from ctrfcat.suggestions import Suggestions, measured, switch
+from ctrfcat.units import Byte, Count, Milliseconds, format_milliseconds
+
+PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# Code pairs in the memory that rflib checks for CC-Bootloader.
+BOOTLOADER_MARKS = ((0xDF46, 0xF0), (0xDF47, 0x0D))
+WAITS = (("1000", "One second, RfCat's default"), ("5000", "Five seconds"))
+WAIT = Argument(
+    "Time to wait for an answer",
+    completer=measured(Milliseconds, format_milliseconds, WAITS),
+    flags=("--wait",),
+)
+STATUS_CODES = {
+    0: "none",
+    2: "USB started",
+    10: "USB resumed",
+    11: "USB reset",
+    12: "USB command received",
+    13: "radio interrupt handled",
+    16: "radio event",
+    17: "radio data",
+    18: "sending a message to the computer",
+    19: "part of a message was sent to the computer",
+    20: "a message was sent to the computer",
+}
+ERROR_CODES = {
+    0: "none",
+    1: "data for the computer was overwritten",
+    4: "a control request was refused",
+    5: "a command arrived while another was being read",
+    6: "a command was too long",
+    7: "a malformed command arrived",
+    8: "the USB endpoint stalled",
+    9: "USB data was left over",
+    16: "receive overflow: packets came faster than they were read",
+    17: "transmit underflow: data came slower than it was sent",
+    18: "a packet was dropped, or a long transmission ran out of data",
+    19: "the radio never started transmitting; the channel may have been busy",
+    20: "the radio never stopped transmitting",
+    21: "the command does not fit the current radio mode",
+    22: "the block size does not fit the current mode",
+    23: "a long transmission was continued without being started",
+    24: "the transmit buffer was full",
+}
+
+
+def _ping_control(dongle: Dongle) -> bool:
+    """Return whether the control endpoint echoes a request.
+
+    This works while the firmware no longer reads ordinary commands. rflib's
+    ep0Ping sends the request for reading memory instead.
+    """
+    request, value, length = rflib.const.EP0_CMD_PING0, 0x5250, 8
+    reply = bytes(
+        dongle._recvEP0(  # pylint: disable=protected-access
+            request=request, value=value, length=length, timeout=1000
+        )
+    )
+    # The first byte is the request type, which depends on the operating system.
+    return reply[1:] == struct.pack("<BHHH", request, value, 0, length)
+
+
+def _describe_code(names: dict[int, str], code: int) -> str:
+    """Return a firmware status code with its meaning."""
+    return f"{code:#04x}  {names.get(code, 'unknown')}"
+
+
+class DongleCommands(RadioApp):
+    """The dongle command group."""
+
+    @command(
+        name="dongle discover",
+        result_title="Dongles",
+        record_history=False,
+        arguments={
+            "usb_id": Argument(
+                "Also list this vendor and product ID, such as 1d50:605b",
+                flags=("--usb-id",),
+            )
+        },
+    )
+    async def dongle_discover(self, usb_id: UsbId | None = None):
+        """List connected RfCat dongles without opening them."""
+        dongles = await asyncio.to_thread(find_dongles, usb_id, self.connection.found)
+        return describe_dongles(dongles)
+
+    @command(
+        name="dongle start",
+        arguments={
+            "device": Argument(
+                "Index or serial number of the dongle, or sim",
+                completer=Suggestions(complete_dongles),
+            ),
+            "safe": Argument(
+                "Send no commands yet, to inspect firmware that does not answer",
+                flags=("--safe",),
+            ),
+            "usb_id": Argument(
+                "Also accept this vendor and product ID, such as 1d50:605b",
+                flags=("--usb-id",),
+            ),
+        },
+    )
+    async def dongle_start(
+        self, device: str = "0", safe: bool = False, usb_id: UsbId | None = None
+    ):
+        """Connect to a dongle; the first one unless another is named.
+
+        The radio starts in receive mode with whatever settings the dongle has now.
+        They survive until it is unplugged or reset. sim starts a simulated dongle for
+        practice, with a gate remote on 433.92 MHz and a sensor on 915 MHz nearby.
+        """
+        if self.connection.dongle and self.connection.dongle.lost:
+            await self.release()
+        dongles = []
+        if device.lower() != "sim":
+            dongles = await asyncio.to_thread(find_dongles, usb_id)
+        await self.connection.open(choose(device, dongles), safe)
+        label = self.connection.found.label
+        if safe:
+            return CommandResult.append(
+                f"Dongle STARTED in safe mode: {label}. Try dongle ping --ep0, dongle "
+                "codes, and dongle reset --ep0"
+            )
+        radio = await self.connection.run(Dongle.snapshot)
+        dongle = self.connection.require()
+        lines = [
+            f"Dongle STARTED: {label} ({self.connection.firmware}, "
+            f"{dongle.chipstr}, {dongle.mhz} MHz crystal)",
+            f"Radio: {radio.summary}, receiving",
+        ]
+        saved = (await self.configs.list()).get(LAST_PROFILE)
+        if saved and compare_profiles(saved, describe_profile(radio, self.encoding)):
+            lines.append(
+                f"The settings from last time are saved: radio config load "
+                f"{LAST_PROFILE}"
+            )
+        return CommandResult.append("\n".join(lines))
+
+    @command(name="dongle stop")
+    async def dongle_stop(self):
+        """Silence the radio, finish recording, and let the dongle go.
+
+        The current settings are saved as the config named last.
+        """
+        found = self.connection.found
+        if not found:
+            raise CommandError("No dongle is started")
+        await self.release()
+        return CommandResult.append(f"Dongle STOPPED: {found.label}")
+
+    @command(name="dongle status", result_title="Dongle status", record_history=False)
+    async def dongle_status(self):
+        """Show hardware, firmware, and what this session is doing with them."""
+        dongle, found = self.connection.require(), self.connection.found
+
+        def work(dongle: Dongle) -> tuple:
+            """Read what rflib calls the hardware configuration."""
+            marks = [dongle.peek(address)[0] for address, _ in BOOTLOADER_MARKS]
+            return dongle.getCompilerInfo(), dongle.getDeviceSerialNumber(), marks
+
+        compiler, serial, marks = await self.operate(work)
+        present = marks == [mark for _, mark in BOOTLOADER_MARKS]
+        rows = [
+            ("Dongle", found.label),
+            ("Manufacturer", found.maker),
+            ("USB", f"{UsbId(':'.join(f'{item:x}' for item in found.usb_id))}"),
+            ("Chip", f"{dongle.chipstr}, {dongle.mhz} MHz crystal"),
+            ("Firmware", self.connection.firmware),
+            ("Compiler", compiler.rstrip(b"\0").decode("ascii", "replace")),
+            ("Firmware serial", serial.hex()),
+            ("Bootloader", "CC-Bootloader" if present else "not installed"),
+            ("rflib", str(rflib.RFLIB_VERSION)),
+            ("Radio", dongle.settings.summary if dongle.settings else "not read yet"),
+            ("Activity", ", ".join(self.jobs.progress) or "none"),
+        ]
+        return aligned(row for row in rows if row[1])
+
+    @command(
+        name="dongle ping",
+        arguments={
+            "count": Argument("Number of requests", flags=("--count",)),
+            "data": Argument("Bytes that must come back", flags=("--data",)),
+            "wait": WAIT,
+            "ep0": Argument(
+                "Use the control endpoint, which works when the firmware is stuck",
+                flags=("--ep0",),
+            ),
+        },
+    )
+    async def dongle_ping(
+        self,
+        count: Count = Count(10),
+        data: Payload = PING_DATA,
+        wait: Milliseconds = Milliseconds(1000),
+        ep0: bool = False,
+    ):
+        """Check the USB connection: send data, compare the echo, and time it."""
+
+        def work(dongle: Dongle) -> list[float]:
+            """Return the duration of every request that was answered correctly."""
+            times = []
+            for _ in range(count):
+                started = time.perf_counter()
+                try:
+                    if ep0:
+                        good = _ping_control(dongle)
+                    else:
+                        address = rflib.APP_SYSTEM, rflib.SYS_CMD_PING
+                        good = dongle.send(*address, data, wait)[0] == data
+                except DongleLost:
+                    raise
+                except CommandError:
+                    good = False
+                if good:
+                    times.append((time.perf_counter() - started) * 1000)
+            return times
+
+        times = await self.operate(work)
+        text = f"{len(times)} of {plural(count, 'ping')} answered correctly"
+        if times:
+            text += (
+                f"; min {min(times):.1f} ms, average {sum(times) / len(times):.1f} ms, "
+                f"max {max(times):.1f} ms"
+            )
+        return CommandResult.append(text)
+
+    @command(
+        name="dongle reset",
+        arguments={
+            "ep0": Argument(
+                "Use the control endpoint, which works when the firmware is stuck",
+                flags=("--ep0",),
+            )
+        },
+    )
+    async def dongle_reset(self, ep0: bool = False):
+        """Restart the firmware, which sets every radio register to its default."""
+        self.connection.require()
+        found = self.connection.found
+        await self.jobs.stop()
+        await self.recorder.close()
+        await self.connection.restart(Dongle.ep0Reset if ep0 else Dongle.RESET)
+        radio = await self.connection.run(Dongle.snapshot)
+        return CommandResult.append(
+            f"Dongle RESET: {found.label}\nRadio: {radio.summary}, receiving"
+        )
+
+    @command(
+        name="dongle bootloader",
+        confirmation="Switch to the bootloader? The dongle then only accepts new "
+        "firmware until it is plugged in again.",
+    )
+    async def dongle_bootloader(self):
+        """Switch to the bootloader for a firmware update over USB.
+
+        Flash with the tools that come with RfCat's firmware. Unplug the dongle and
+        plug it in again to go back without an update.
+        """
+        self.connection.require()
+        found = self.connection.found
+        await self.jobs.stop()
+        await self.recorder.close()
+        await self.connection.leave(Dongle.bootloader)
+        return CommandResult.append(f"Dongle in BOOTLOADER mode: {found.label}")
+
+    @command(
+        name="dongle led",
+        arguments={
+            "state": Argument(
+                "Whether the LED may blink",
+                completer=switch("Blink with radio traffic", "Keep the LED dark"),
+            )
+        },
+    )
+    async def dongle_led(self, state: bool):
+        """Turn the activity LED on or off."""
+        await self.operate(Dongle.setLedMode, int(state))
+        return CommandResult.append(f"LED: {'on' if state else 'off'}")
+
+    @command(name="dongle codes")
+    async def dongle_codes(self):
+        """Show the firmware's last status and error code.
+
+        They are read through the control endpoint and usually still work when the
+        firmware no longer answers commands.
+        """
+        codes = await self.operate(Dongle.getDebugCodes)
+        if not codes or len(codes) != 2:
+            raise CommandError("The dongle returned no codes")
+        status, error = codes
+        return CommandResult.append(
+            f"Last status: {_describe_code(STATUS_CODES, status)}\n"
+            f"Last error:  {_describe_code(ERROR_CODES, error)}"
+        )
+
+    @command(name="dongle codes clear")
+    async def dongle_codes_clear(self):
+        """Forget the firmware's last status and error code."""
+        await self.operate(Dongle.clearDebugCodes)
+        return CommandResult.append("Firmware codes cleared")
+
+    @command(name="dongle log", result_title="Firmware messages", record_history=False)
+    async def dongle_log(self):
+        """Show text that the firmware sent, which explains some failures."""
+        messages = list(self.connection.require().log)
+        if not messages:
+            return "The firmware has sent no messages."
+        return "\n".join(f"{clock(moment)}  {text}" for moment, text in messages)
+
+    @command(
+        name="dongle send",
+        arguments={
+            "app": UsbApp.argument("Firmware application"),
+            "cmd": Argument("Command number", completer=Suggestions(usb_commands)),
+            "data": Argument("Command data as hex, text:..., or bits:..."),
+            "wait": WAIT,
+        },
+    )
+    async def dongle_send(
+        self,
+        app: UsbApp,
+        cmd: Byte,
+        data: Payload | None = None,
+        wait: Milliseconds = Milliseconds(1000),
+    ):
+        """Send a raw firmware command and show its answer.
+
+        This reaches functions of custom firmware that ctrfcat has no command for.
+        Nothing checks the data, and a wrong command can stop the firmware.
+        """
+        reply, _ = await self.operate(Dongle.send, app.value, cmd, data or b"", wait)
+        await self.operate(Dongle.snapshot)
+        return CommandResult.append(_message_text(app.value, cmd, reply))
+
+    @command(
+        name="dongle recv",
+        arguments={
+            "app": UsbApp.argument("Firmware application"),
+            "cmd": Argument(
+                "Only messages of this command",
+                completer=Suggestions(usb_commands),
+                flags=("--cmd",),
+            ),
+            "wait": WAIT,
+            "all": Argument(
+                "Show every waiting message instead of the next one", flags=("--all",)
+            ),
+        },
+    )
+    async def dongle_recv(
+        self,
+        app: UsbApp,
+        cmd: Byte | None = None,
+        wait: Milliseconds = Milliseconds(1000),
+        all: bool = False,  # pylint: disable=redefined-builtin
+    ):
+        """Show a raw message that the firmware sent without being asked."""
+        self.jobs.check(alone=True)
+        dongle = self.connection.require()
+        if all:
+            queues = dongle.recvAll(app.value, cmd)
+            queues = queues if cmd is None else {cmd: queues}
+            lines = [
+                _message_text(app.value, number, payload)
+                for number, messages in queues.items()
+                for payload, _ in messages
+            ]
+            return CommandResult.append("\n".join(lines) or "No messages are waiting")
+        try:
+            reply, _ = await asyncio.to_thread(dongle.recv, app.value, cmd, wait)
+        except DongleTimeout:
+            return CommandResult.append(
+                f"No message within {format_milliseconds(wait)}"
+            )
+        return CommandResult.append(_message_text(app.value, cmd, reply))
+
+
+def _message_text(app: int, cmd: int | None, payload: bytes) -> str:
+    """Return a firmware message with the name of its command."""
+    name = USB_COMMANDS.get(app, {}).get(cmd, "").partition(":")[0]
+    origin = f"{app:#04x}" + ("" if cmd is None else f"/{cmd:#04x}")
+    lead = f"{origin} {name}".rstrip() + f", {plural(len(payload), 'byte')}: "
+    if len(payload) <= 16:
+        return lead + hex_lines(payload)[0]
+    return "\n".join([lead.rstrip(), *(f"  {line}" for line in hex_lines(payload))])

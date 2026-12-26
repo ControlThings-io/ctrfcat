@@ -13,6 +13,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 
 import rflib
 import usb
@@ -52,6 +53,15 @@ SENDING_STATES = (
     rflib.FHSS_STATE_SYNC_MASTER,
     rflib.FHSS_STATE_SYNCINGMASTER,
 )
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """The state of the radio before a temporary change."""
+
+    settings: RadioSettings
+    before_lowball: RadioSettings | None
+    mode: int
 
 
 class DongleLost(CommandError):
@@ -114,6 +124,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self.blocksize = 0
         self.settings: RadioSettings | None = None
         self.before_lowball: RadioSettings | None = None
+        self.amplifier: int | None = None
         self._last_radiocfg = b""
         try:
             super().__init__(safemode=safemode)
@@ -362,6 +373,37 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         """Forget received packets that nobody read yet."""
         self.recvAll(rflib.APP_NIC, rflib.NIC_RECV)
 
+    @property
+    def waiting(self) -> int:
+        """Return how many received packets nobody read yet."""
+        with self._mail:
+            return len(self._mailbox.get((rflib.APP_NIC, rflib.NIC_RECV), ()))
+
+    @property
+    def mode(self) -> int:
+        """Return the RFST_* state the radio goes back to after each operation."""
+        return self._rfmode
+
+    def start_receiving(self) -> RadioSettings:
+        """Receive from now on, ignoring packets that arrived before."""
+        if self.mode != rflib.RFST_SRX:
+            self.setModeRX()
+        self.flush()
+        return self.snapshot()
+
+    def checkpoint(self) -> Checkpoint:
+        """Remember everything that a temporary use of the radio may change."""
+        return Checkpoint(self.snapshot(), self.before_lowball, self.mode)
+
+    def rewind(self, point: Checkpoint) -> None:
+        """Return to a checkpoint, but never into continuous transmission."""
+        self.restore(point.settings)
+        self.before_lowball = point.before_lowball
+        idle = point.mode == rflib.RFST_SIDLE
+        self.setRfMode(rflib.RFST_SIDLE if idle else rflib.RFST_SRX)
+        self.flush()
+        self.snapshot()
+
     def setFreq(self, freq=902000000, mhz=24, radiocfg=None, applyConfig=True):
         """Round to the nearest frequency step; rflib always rounds down."""
         super().setFreq(freq + mhz * 1e6 / 2**17, mhz, radiocfg, applyConfig)
@@ -417,6 +459,16 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         """
         radio = self.snapshot()
         self.setFsOffset(radio.fsoffset + radio.freqest, mhz)
+
+    def getAmpMode(self):
+        """Return the amplifier mode, and remember it for saved settings."""
+        self.amplifier = super().getAmpMode()
+        return self.amplifier
+
+    def setAmpMode(self, ampmode=0):
+        """Set the amplifier mode, and remember it for saved settings."""
+        super().setAmpMode(ampmode)
+        self.amplifier = ampmode
 
     def setPktAddrCheck(self, check: int) -> None:
         """Set the address filter, for which rflib has no method."""
