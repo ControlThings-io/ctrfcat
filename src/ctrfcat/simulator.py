@@ -509,12 +509,14 @@ class SimulatedDongle:
             self.memory[rflib.PKTLEN] = self.pending_length & 0xFF
         elif data[0]:
             self.pending += data[1 : 1 + data[0]]
-        elif len(self.pending) < self.pending_length:
-            self.pending = b""
-            return b"\xec"
         else:
-            self._transmit(self.pending[: self.pending_length])
-            self.pending = b""
+            # An end marker without a frame in progress only resets the firmware.
+            frame, length = self.pending, self.pending_length
+            self.pending, self.pending_length = b"", 0
+            if len(frame) < length:
+                return b"\xec"
+            if length:
+                self._transmit(frame[:length])
         return b"\0"
 
     def _hopping(self, cmd: int, data: bytes) -> bytes:

@@ -1,0 +1,409 @@
+"""The USB transport and the corrected rflib methods, on a simulated dongle."""
+
+import errno
+import struct
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import rflib
+import usb
+from ctui import CommandError
+from support import simulated
+from usb.core import USBError, USBTimeoutError
+
+from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
+from ctrfcat.options import Modulation, SyncMode
+from ctrfcat.simulator import Gate, Sensor, SimulatedDongle
+
+
+class ScriptedHandle(SimulatedDongle):
+    """A simulator whose next reads return prepared data or raise errors."""
+
+    def __init__(self):
+        """Start without prepared reads."""
+        super().__init__([])
+        self.script = []
+
+    def bulkRead(self, endpoint, size, timeout=100):
+        """Return or raise the next prepared item, then behave normally."""
+        if self.script:
+            item = self.script.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+        return super().bulkRead(endpoint, size, timeout)
+
+
+class TransportTests(unittest.TestCase):
+    """Sending, receiving, closing, and failing."""
+
+    def test_open_identifies_the_chip(self):
+        """Opening reads the part number and leaves the radio receiving."""
+        with simulated() as (dongle, _):
+            self.assertEqual((dongle.chipstr, dongle.mhz), ("CC1111", 24))
+            self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
+            self.assertIn(b"YARDSTICKONE", dongle.getBuildInfo())
+
+    def test_close_leaves_no_threads(self):
+        """Each open and close returns to the same number of threads."""
+        before = threading.active_count()
+        for _ in range(3):
+            with simulated():
+                self.assertGreater(threading.active_count(), before)
+        self.assertEqual(threading.active_count(), before)
+
+    def test_close_silences_the_radio_once(self):
+        """The radio is idle after closing, and closing again does nothing."""
+        with simulated() as (dongle, handle):
+            dongle.close()
+            self.assertEqual(handle.radio["MARCSTATE"], rflib.MARC_STATE_IDLE)
+            dongle.close()
+
+    def test_safe_mode_sends_nothing(self):
+        """Safe mode opens dongles whose firmware cannot be trusted to answer."""
+        handle = SimulatedDongle([])
+        with patch.object(handle, "bulkWrite") as write:
+            dongle = Dongle(handle, safemode=True)
+            dongle.close()
+        write.assert_not_called()
+
+    def test_claim_failure_is_explained(self):
+        """A dongle in use elsewhere gives advice and releases the handle."""
+        handle = SimulatedDongle([])
+        error = USBError("Resource busy", errno=errno.EBUSY)
+        before = threading.active_count()
+        with (
+            patch.object(handle, "claimInterface", side_effect=error),
+            patch.object(handle, "finalize") as finalize,
+            self.assertRaises(CommandError) as caught,
+        ):
+            Dongle(handle)
+        self.assertIn("Close other programs", str(caught.exception))
+        finalize.assert_called_once()
+        self.assertEqual(threading.active_count(), before)
+
+    def test_silent_firmware_is_reported(self):
+        """A dongle that never answers fails in seconds instead of forever."""
+        handle = SimulatedDongle([])
+        with (
+            patch.object(handle, "bulkWrite", return_value=64),
+            patch("ctrfcat.dongle.PING_TIMEOUT", 10),
+            self.assertRaises(CommandError) as caught,
+        ):
+            Dongle(handle)
+        self.assertIn("does not answer", str(caught.exception))
+
+    def test_timeout_is_an_rflib_timeout(self):
+        """rflib's own handlers catch our exception, and users see our text."""
+        with simulated() as (dongle, _):
+            with self.assertRaises(rflib.ChipconUsbTimeoutException) as caught:
+                dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 5)
+            self.assertIsInstance(caught.exception, CommandError)
+            self.assertIn("did not answer", str(caught.exception))
+
+    def test_late_replies_are_not_mistaken_for_answers(self):
+        """An answer that arrives after its timeout is discarded."""
+        with simulated() as (dongle, handle):
+            handle._reply(0xFF, rflib.SYS_CMD_PEEK, b"stale")
+            time.sleep(0.05)
+            self.assertEqual(dongle.peek(rflib.PKTLEN), b"\xff")
+
+    def test_unplugging_wakes_waiting_callers(self):
+        """A waiting call fails at once and the loss is reported once."""
+        lost = []
+        with simulated(on_lost=lost.append) as (dongle, handle):
+            threading.Timer(0.05, handle.unplug).start()
+            started = time.monotonic()
+            with self.assertRaises(DongleLost):
+                dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 5000)
+            self.assertLess(time.monotonic() - started, 2)
+            with self.assertRaises(CommandError):
+                dongle.ping(1, silent=True)
+        self.assertEqual(len(lost), 1)
+
+    def test_interrupt_ends_a_wait(self):
+        """Closing does not wait for a command that is still in progress."""
+        with simulated() as (dongle, _):
+            threading.Timer(0.05, dongle.interrupt).start()
+            with self.assertRaises(CommandError):
+                dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 5000)
+
+    def test_messages_split_and_joined_by_usb(self):
+        """Messages are rebuilt from any packet boundaries, after any garbage."""
+        first = struct.pack("<cBBH", b"@", 0x42, 0x77, 3) + b"one"
+        second = struct.pack("<cBBH", b"@", 0x42, 0x77, 3) + b"two"
+        broken = struct.pack("<cBBH", b"@", 0x42, 0x77, 0xFFFF)
+        handle = ScriptedHandle()
+        dongle = Dongle(handle)
+        try:
+            handle.script = [b"junk" + broken + first[:4], first[4:] + second]
+            replies = [dongle.recv(0x42, 0x77, 1000)[0] for _ in range(2)]
+            self.assertEqual(replies, [b"one", b"two"])
+        finally:
+            dongle.close()
+
+    def test_a_few_usb_errors_are_tolerated(self):
+        """Isolated errors do not end the session, but a series does."""
+        handle = ScriptedHandle()
+        dongle = Dongle(handle)
+        try:
+            handle.script = [USBError("Overflow", errno=errno.EOVERFLOW)] * 3
+            self.assertTrue(dongle.answers())
+            handle.script = [USBError("Overflow", errno=errno.EOVERFLOW)] * 20
+            deadline = time.monotonic() + 2
+            while not dongle.lost and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(dongle.lost)
+        finally:
+            dongle.close()
+
+    def test_write_errors(self):
+        """A full endpoint times out, and other errors keep their text."""
+        with simulated() as (dongle, handle):
+            for error, expected in (
+                (USBTimeoutError("t", errno=errno.ETIMEDOUT), DongleTimeout),
+                (USBError("Pipe error", errno=errno.EPIPE), CommandError),
+            ):
+                with (
+                    patch.object(handle, "bulkWrite", side_effect=error),
+                    self.assertRaises(expected),
+                ):
+                    dongle.getPartNum()
+            with self.assertRaises(CommandError):
+                dongle.send(0x42, 0x02, bytes(600))
+
+    def test_debug_messages_are_kept(self):
+        """Firmware messages end up in the log with their number formats."""
+        with simulated() as (dongle, handle):
+            handle._debug("hello")
+            handle._reply(rflib.APP_DEBUG, rflib.DEBUG_CMD_HEX16, b"\x34\x12")
+            time.sleep(0.05)
+            self.assertEqual([text for _, text in dongle.log], ["hello", "0x1234"])
+
+    def test_timeouts_from_any_backend(self):
+        """OpenUSB and libusb0 report a timeout only through errno."""
+        with simulated() as (dongle, handle):
+            error = usb.USBError("timed out", errno=errno.ETIMEDOUT)
+            with (
+                patch.object(handle, "bulkWrite", side_effect=error),
+                self.assertRaises(DongleTimeout),
+            ):
+                dongle.getPartNum()
+
+
+class CorrectionTests(unittest.TestCase):
+    """rflib defects that CTRFCAT works around; see docs/DECISIONS.md."""
+
+    def test_frequency_does_not_drift(self):
+        """Setting a frequency that was read back changes nothing."""
+        with simulated() as (dongle, _):
+            for freq in (315e6, 433.92e6, 868.3e6, 902e6, 915e6):
+                dongle.setFreq(freq)
+                first = dongle.getFreq()[0]
+                self.assertLessEqual(abs(first - freq), 24e6 / 2**17)
+                for _ in range(3):
+                    dongle.setFreq(dongle.getFreq()[0])
+                self.assertEqual(dongle.getFreq()[0], first)
+
+    def test_wide_filters_use_the_wide_front_end(self):
+        """The front end follows the filter width in both directions."""
+        with simulated() as (dongle, _):
+            for width, expected in (
+                (500e3, (0xB6, 0x88, 0x31)),
+                (200e3, (0xB6, 0x81, 0x35)),
+                (60e3, (0x56, 0x81, 0x35)),
+            ):
+                dongle.setMdmChanBW(width)
+                radio = dongle.snapshot()
+                actual = radio["FREND1"], radio["TEST2"], radio["TEST1"]
+                self.assertEqual(actual, expected, width)
+
+    def test_dc_filter_on_means_on(self):
+        """The disable bit is clear while the filter is enabled."""
+        with simulated() as (dongle, _):
+            dongle.setEnableMdmDCFilter(True)
+            self.assertEqual(dongle.snapshot()["MDMCFG2"] & 0x80, 0)
+            self.assertEqual(dongle.getEnableMdmDCFilter(), 1)
+            dongle.setEnableMdmDCFilter(False)
+            self.assertEqual(dongle.snapshot()["MDMCFG2"] & 0x80, 0x80)
+
+    def test_frequency_offset_in_hertz(self):
+        """Negative offsets work, and adjusting adds the measured error."""
+        with simulated() as (dongle, handle):
+            dongle.setFsOffset(-10e3)
+            self.assertAlmostEqual(dongle.snapshot().fsoffset, -10e3, delta=800)
+            handle.memory[rflib.FREQEST] = 0xFE
+            dongle.adjustFreqOffset()
+            self.assertAlmostEqual(dongle.snapshot().fsoffset, -12.9e3, delta=800)
+
+    def test_deviation_and_filter_calculation(self):
+        """Calculated values follow TI's recommendations at every rate."""
+        with simulated() as (dongle, _):
+            for rate, low, high in (
+                (1200, 5e3, 5.3e3),
+                (2500, 5e3, 5.5e3),
+                (38400, 19e3, 21e3),
+                (40000, 19e3, 22e3),
+                (250e3, 125e3, 130e3),
+            ):
+                dongle.setMdmDRate(rate)
+                dongle.calculateMdmDeviatn()
+                self.assertTrue(low <= dongle.getMdmDeviatn() <= high, rate)
+                dongle.calculatePktChanBW()
+                radio = dongle.snapshot()
+                self.assertGreaterEqual(radio.chanbw, radio.signal_bandwidth)
+
+    def test_lowball_restores_everything(self):
+        """Repeated lowball calls keep the original configuration."""
+        with simulated() as (dongle, _):
+            dongle.makePktVLEN(40)
+            before = dongle.snapshot().configuration
+            dongle.lowball(1)
+            dongle.lowball(0, length=120)
+            self.assertNotEqual(dongle.snapshot().configuration, before)
+            dongle.lowballRestore()
+            self.assertEqual(dongle.snapshot().configuration.hex(), before.hex())
+            with self.assertRaises(CommandError):
+                dongle.lowballRestore()
+
+    def test_blocks_over_255_bytes(self):
+        """Large blocks use the firmware's special mode and leave it again."""
+        with simulated() as (dongle, handle):
+            dongle.makePktFLEN(400)
+            self.assertEqual((handle.blocksize, dongle.snapshot().length), (400, 400))
+            dongle.makePktFLEN(60)
+            self.assertEqual((handle.blocksize, dongle.snapshot().length), (0, 60))
+            self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
+
+    def test_hop_timing(self):
+        """The time per channel is as close as the timer allows."""
+        with simulated() as (dongle, _):
+            for period, tolerance in ((10, 0.2), (50, 0.05), (150, 0.02), (400, 0.02)):
+                dongle.setMACperiod(period)
+                actual = dongle.hop_period()
+                self.assertAlmostEqual(actual / period, 1, delta=tolerance)
+
+    def test_short_hop_lists_fill_the_table(self):
+        """No old channel remains behind a list shorter than the table."""
+        with simulated() as (dongle, handle):
+            self.assertEqual(dongle.load_channels([5, 9, 12]), 83)
+            self.assertEqual(set(handle.channels[:83]), {5, 9, 12})
+
+
+class TransmitTests(unittest.TestCase):
+    """What reaches the air, and what is reported when nothing does."""
+
+    def test_short_and_long_frames(self):
+        """Frames of any size are sent whole, without changing packet settings."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmSyncMode(0)
+            dongle.setEnablePktCRC(False)
+            for size in (1, 255, 256, 1000):
+                dongle.makePktFLEN(33)
+                before = dongle.snapshot().configuration
+                data = bytes(index % 251 for index in range(size))
+                dongle.transmit(data)
+                self.assertEqual(len(handle.sent[-1].bits), size * 8)
+                self.assertEqual(dongle.snapshot().configuration, before)
+
+    def test_long_frame_can_be_stopped(self):
+        """Stopping ends a long frame and leaves the radio usable."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmSyncMode(0)
+            before = dongle.snapshot().configuration
+            dongle.stop_sending.set()
+            with self.assertRaises(CommandError) as caught:
+                dongle.transmit(bytes(5000))
+            self.assertIn("Stopped", str(caught.exception))
+            self.assertEqual(handle.sent, [])
+            self.assertEqual(dongle.snapshot().configuration, before)
+            dongle.stop_sending.clear()
+            dongle.transmit(bytes(5000))
+            self.assertEqual(len(handle.sent[0].bits), 5000 * 8)
+
+    def test_busy_channel_is_an_error(self):
+        """The firmware claims success although nothing was transmitted."""
+        with simulated() as (dongle, handle):
+            dongle.setEnableCCA()
+            dongle.snapshot()
+            with patch.object(handle, "_transmit") as blocked:
+                blocked.side_effect = lambda _data: handle.codes.__setitem__(1, 0x13)
+                with self.assertRaises(CommandError) as caught:
+                    dongle.transmit(b"test")
+            self.assertIn("channel was busy", str(caught.exception))
+
+    def test_hopping_mode_is_explained(self):
+        """Normal transmission during hopping points to the hop commands."""
+        with simulated() as (dongle, _):
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            with (
+                patch("ctrfcat.settings.RadioSettings.airtime", return_value=-1.45),
+                self.assertRaises(CommandError) as caught,
+            ):
+                dongle.transmit(b"test")
+            self.assertIn("hop xmit", str(caught.exception))
+
+
+class SimulatorTests(unittest.TestCase):
+    """The practice devices respond to correct settings and only to those."""
+
+    @staticmethod
+    def _tune_sensor(dongle):
+        """Apply the sensor's documented settings."""
+        dongle.setFreq(915e6)
+        dongle.setMdmModulation(Modulation("GFSK").value)
+        dongle.setMdmDRate(38400)
+        dongle.setMdmSyncWord(0xD391)
+        dongle.setMdmSyncMode(SyncMode("16_of_16").value)
+        dongle.makePktVLEN(60)
+        dongle.setEnablePktCRC(True)
+
+    def test_sensor_reports_and_answers(self):
+        """Correct settings receive reports, and a request is answered."""
+        with simulated([Sensor()]) as (dongle, _):
+            self._tune_sensor(dongle)
+            report = dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 4000)[0]
+            self.assertEqual(report[:3].hex(), "210710")
+            dongle.snapshot()
+            dongle.transmit(bytes.fromhex("a5210701"))
+            answer = dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 1000)[0]
+            self.assertIn(b"CT-SIM-0042", answer)
+
+    def test_wrong_settings_receive_nothing(self):
+        """Another sync word, rate, or frequency finds no packets."""
+        for change in (
+            lambda dongle: dongle.setMdmSyncWord(0x1234),
+            lambda dongle: dongle.setMdmDRate(9600),
+            lambda dongle: dongle.setFreq(916e6),
+        ):
+            sensor = Sensor()
+            sensor.period = 0.05
+            with simulated([sensor]) as (dongle, _):
+                self._tune_sensor(dongle)
+                change(dongle)
+                with self.assertRaises(DongleTimeout):
+                    dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 500)
+
+    def test_gate_opens_after_a_replay(self):
+        """A captured button press, sent again, opens the gate."""
+        gate = Gate()
+        gate.period = 60
+        with simulated([gate]) as (dongle, _):
+            dongle.setFreq(433.92e6)
+            dongle.setMdmModulation(Modulation("ASK_OOK").value)
+            dongle.setMdmDRate(2400)
+            dongle.setMdmSyncMode(SyncMode("CARRIER").value)
+            dongle.setEnablePktCRC(False)
+            dongle.makePktFLEN(90)
+            capture = dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 2000)[0]
+            dongle.setMdmSyncMode(0)
+            dongle.snapshot()
+            dongle.transmit(capture)
+            time.sleep(0.05)
+            self.assertIn("simulated gate: opened", [text for _, text in dongle.log])
+
+
+if __name__ == "__main__":
+    unittest.main()

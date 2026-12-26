@@ -28,6 +28,7 @@ PACKET_SIZE = 64
 # large received block fills eight packets.
 READ_SIZE = 512
 READ_TIMEOUT = 100
+PING_TIMEOUT = 500
 MAX_ERRORS = 10
 # The firmware never sends more in one message, so a larger length means that the
 # stream lost its place.
@@ -101,6 +102,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self.lost = ""
         self.log: deque[tuple[float, str]] = deque(maxlen=200)
         self.stop_sending = threading.Event()
+        self._sending = False
         self.blocksize = 0
         self.settings: RadioSettings | None = None
         self.before_lowball: RadioSettings | None = None
@@ -148,7 +150,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
     def answers(self) -> bool:
         """Return whether the firmware echoes a ping."""
         try:
-            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_PING, b"CTRFCAT", 500)
+            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_PING, b"CTRFCAT", PING_TIMEOUT)
         except DongleTimeout:
             return False
         return True
@@ -256,7 +258,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         A late reply to an earlier command that timed out is discarded first; with
         rflib it would be taken for the answer to every following command.
         """
-        if self.stop_sending.is_set():
+        if self._sending and self.stop_sending.is_set():
             raise CommandError("Stopped before the transmission was complete")
         if len(buf) > MAX_COMMAND:
             raise CommandError(f"A dongle command holds at most {MAX_COMMAND} bytes")
@@ -303,7 +305,6 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         if self._closed:
             return
         go = getattr(self, "_threadGo", None)
-        self.stop_sending.clear()
         self._interrupted = False
         if idle and go and go.is_set() and not (self.lost or self._safemode):
             with suppress(CommandError):
@@ -519,20 +520,20 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         """Raise on failure, and restore packet settings that the firmware changes.
 
         A long transmission leaves the radio in fixed-length mode with a length
-        that belongs to its last piece of data. Setting stop_sending from another
-        thread ends the transmission early.
+        that belongs to its last piece of data. Another thread can set stop_sending
+        to end the transmission early; clear it before the next one.
         """
         if len(data) > rflib.RF_MAX_TX_LONG:
             raise CommandError(
                 f"One transmission holds at most {rflib.RF_MAX_TX_LONG} bytes"
             )
         before = self.snapshot()
+        self._sending = True
         try:
             code = super().RFxmitLong(data, doencoding) & 0xFF
         finally:
-            stopped = self.stop_sending.is_set()
-            self.stop_sending.clear()
-            if stopped:
+            self._sending = False
+            if self.stop_sending.is_set():
                 # Leave transmit mode, then let the firmware end its long frame.
                 self.setRfMode(self._rfmode)
                 self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, b"\0")
@@ -565,7 +566,11 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         return ticks * 2**speed / (self.mhz * 1000)
 
     def setMACperiod(self, dwell_ms, mhz=24):
-        """Set the time per channel; rflib prints, and fails without a match."""
+        """Set the time per channel as closely as the timer allows.
+
+        rflib prints its calculation and fails when no setting is within a few
+        percent. Short periods are coarse, so read the result with hop_period.
+        """
         cycles = max(1, self.getMACdata()[1])
         wanted = dwell_ms * mhz * 1000 / (256 * cycles)
         speed, index, period = min(

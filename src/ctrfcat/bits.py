@@ -55,7 +55,7 @@ def xor(data: bytes, key: bytes) -> bytes:
     return bytes(byte ^ key[index % len(key)] for index, byte in enumerate(data))
 
 
-def entropy(data: bytes) -> float:
+def balance(data: bytes) -> float:
     """Return the balance of ones and zeros, from near 0 (constant) to 1 (even).
 
     This is the measure rflib calls entropy and uses to ignore idle runs.
@@ -353,7 +353,7 @@ def find_repeats(
         ):
             length += 1
         found = from_bits(bits[first : first + length])
-        if entropy(found) > min_entropy:
+        if balance(found) > min_entropy:
             results.append(Repeat(first, second, length, found))
             first += length
         else:
