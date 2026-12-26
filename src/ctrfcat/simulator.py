@@ -1,0 +1,616 @@
+"""A simulated YARD Stick One with a few radio devices in range.
+
+The simulator replaces only the USB handle, so rflib and everything above it run
+unchanged. It models what the RfCat firmware does with each command, and enough
+of the CC1111's packet engine that wrong settings fail the way they do on
+hardware: another data rate stretches bits, a wrong sync word receives nothing,
+and a bad CRC drops the packet. It does not encrypt, hop in time, or model weak
+signals, and it proves nothing about a real dongle.
+"""
+
+import errno
+import random
+import struct
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import rflib
+from rflib import const
+from usb.core import USBError, USBTimeoutError
+
+from ctrfcat.bits import CRCS, decode, encode, from_bits, to_bits, whiten
+from ctrfcat.options import Modulation
+from ctrfcat.registers import BASE, SIZE
+from ctrfcat.settings import RSSI_OFFSET, RadioSettings
+
+OOK = Modulation("ASK_OOK").value
+GFSK = Modulation("GFSK").value
+CC11XX_CRC = next(crc for crc in CRCS if crc.name == "CRC-16/CC11xx")
+NOISE_FLOOR = -98.0
+RFST = rflib.X_RFST
+MARC_BY_STROBE = {
+    const.RFST_SFSTXON: const.MARC_STATE_FSTXON,
+    const.RFST_SCAL: const.MARC_STATE_IDLE,
+    const.RFST_SRX: const.MARC_STATE_RX,
+    const.RFST_STX: const.MARC_STATE_TX,
+    const.RFST_SIDLE: const.MARC_STATE_IDLE,
+}
+GATE_CODE = 0x5C9A31
+SENSOR_ID = b"\x21\x07"
+
+
+@dataclass(frozen=True)
+class Signal:
+    """One transmission on the simulated air."""
+
+    freq: float
+    modulation: int
+    drate: float
+    bits: str
+    level: float = -47.0
+
+    @property
+    def seconds(self) -> float:
+        """Return how long the transmission lasts."""
+        return len(self.bits) / self.drate
+
+
+def packet_bits(  # pylint: disable=too-many-arguments
+    payload: bytes,
+    *,
+    sync: str = "",
+    preamble: int = 0,
+    variable: bool = False,
+    crc: bool = False,
+    white: bool = False,
+    manchester: bool = False,
+) -> str:
+    """Return the bits a CC111x sends for a payload."""
+    body = bytes([len(payload)]) + payload if variable else payload
+    if crc:
+        body += CC11XX_CRC.compute(body).to_bytes(2, "big")
+    if white:
+        body = whiten(body)
+    bits = "10" * (preamble * 4) + sync + to_bits(body)
+    return to_bits(encode(from_bits(bits), "manchester")) if manchester else bits
+
+
+def transmitted(radio: RadioSettings, payload: bytes) -> Signal:
+    """Return what the dongle puts on the air with its current settings."""
+    mode = radio.syncmode & 3
+    word = f"{radio.syncword:016b}" * (2 if mode == 3 else 1) if mode else ""
+    preamble = (2, 3, 4, 6, 8, 12, 16, 24)[radio["MDMCFG1"] >> 4 & 7] if mode else 0
+    return Signal(
+        radio.carrier,
+        radio.modulation,
+        radio.drate,
+        packet_bits(
+            payload,
+            sync=word,
+            preamble=preamble,
+            variable=radio.variable,
+            crc=bool(radio.bits("PKTCTRL0", "CRC_EN")),
+            white=bool(radio.bits("PKTCTRL0", "WHITE_DATA")),
+            manchester=bool(radio.bits("MDMCFG2", "MANCHESTER_EN")),
+        ),
+    )
+
+
+def demodulate(signal: Signal, radio: RadioSettings, noise: random.Random) -> str:
+    """Return the symbols the receiver sees while signal is on the air."""
+    if (signal.modulation == OOK) != (radio.modulation == OOK):
+        # A constant envelope is one long pulse; keyed carriers are FSK noise.
+        return "".join(
+            "1" if radio.modulation == OOK else noise.choice("01") for _ in signal.bits
+        )
+    ratio = signal.drate / radio.drate
+    if abs(ratio - 1) < 0.03:
+        return signal.bits
+    count = int(len(signal.bits) / ratio)
+    return "".join(signal.bits[int(index * ratio)] for index in range(count))
+
+
+def received(
+    signal: Signal, radio: RadioSettings, noise: random.Random
+) -> bytes | None:
+    """Return the payload the firmware reports for a signal, or None."""
+    if abs(signal.freq - radio.carrier) > radio.chanbw / 2:
+        return None
+    bits = demodulate(signal, radio, noise)
+    qualifier = radio.syncmode & 3
+    if qualifier:
+        word = f"{radio.syncword:016b}" * (2 if qualifier == 3 else 1)
+        allowed = {1: 1, 2: 0, 3: 2}[qualifier]
+        found = next(
+            (
+                index
+                for index in range(len(bits) - len(word) + 1)
+                if sum(a != b for a, b in zip(bits[index:], word)) <= allowed
+            ),
+            None,
+        )
+        if found is None:
+            return None
+        bits = bits[found + len(word) :]
+    else:
+        # Carrier sense and gain control take a few symbols to react.
+        bits = bits[noise.randrange(4, 14) :]
+    size = radio.length
+    crc = bool(radio.bits("PKTCTRL0", "CRC_EN"))
+    needed = (size + 3) * 8 * (1 + radio.bits("MDMCFG2", "MANCHESTER_EN"))
+    # After an OOK signal the receiver sees no carrier; after FSK it sees noise.
+    quiet = "0" if radio.modulation == OOK else "01"
+    bits += "".join(noise.choice(quiet) for _ in range(needed - len(bits)))
+    data = from_bits(bits[:needed])
+    if radio.bits("MDMCFG2", "MANCHESTER_EN"):
+        data = from_bits(decode(data, "manchester").bits.replace("?", "0"))
+    if radio.bits("PKTCTRL0", "WHITE_DATA"):
+        data = whiten(data)
+    if radio.variable:
+        if data[0] > size:
+            return None
+        size = data[0] + 1
+    if crc and data[size : size + 2] != CC11XX_CRC.compute(data[:size]).to_bytes(
+        2, "big"
+    ):
+        return None
+    return data[1:size] if radio.variable else data[:size]
+
+
+class Gate:
+    """A fixed-code OOK gate remote and its receiver.
+
+    The button is pressed every few seconds. Each press repeats a 24-bit code six
+    times as pulse widths, with no preamble, sync word, or CRC, like PT2262 and
+    EV1527 remotes. Sending the same code opens the gate.
+    """
+
+    freq, drate = 433.92e6, 2400.0
+
+    def __init__(self):
+        """Start with the gate closed."""
+        code = "".join(
+            "1110" if GATE_CODE >> bit & 1 else "1000" for bit in range(23, -1, -1)
+        )
+        self.frame = code + "1" + "0" * 31
+        self.period = 4.0
+
+    def signals(self, _now: float) -> list[Signal]:
+        """Return one button press."""
+        return [Signal(self.freq, OOK, self.drate, self.frame * 6)]
+
+    def hears(self, signal: Signal) -> tuple[str, list[Signal]]:
+        """Open when a transmission contains the code at the right rate."""
+        if (
+            signal.modulation == OOK
+            and abs(signal.freq - self.freq) < 200e3
+            and abs(signal.drate / self.drate - 1) < 0.1
+            and self.frame[:96] in signal.bits
+        ):
+            return "simulated gate: opened", []
+        return "", []
+
+
+class Sensor:
+    """A two-way GFSK temperature sensor with an ordinary CC11xx packet format.
+
+    It reports every few seconds: ID, message type, counter, and temperature. A
+    request made of A5, its ID, and 01 is answered with its serial number. There is
+    no authentication.
+    """
+
+    freq, drate = 915e6, 38400.0
+    framing = {
+        "sync": f"{0xD391:016b}",
+        "preamble": 4,
+        "variable": True,
+        "crc": True,
+    }
+
+    def __init__(self):
+        """Start counting reports at zero."""
+        self.count = 0
+        self.period = 2.5
+
+    def _signal(self, payload: bytes) -> Signal:
+        """Return a framed transmission."""
+        bits = packet_bits(payload, **self.framing)
+        return Signal(self.freq, GFSK, self.drate, bits, -61.0)
+
+    def signals(self, now: float) -> list[Signal]:
+        """Return the next temperature report."""
+        self.count = self.count + 1 & 0xFFFF
+        temperature = 2150 + int(now) % 40
+        report = struct.pack(">BHh", 0x10, self.count, temperature)
+        return [self._signal(SENSOR_ID + report)]
+
+    def hears(self, signal: Signal) -> tuple[str, list[Signal]]:
+        """Answer a correctly framed request."""
+        request = packet_bits(b"\xa5" + SENSOR_ID + b"\x01", **self.framing)
+        if (
+            signal.modulation in (0x00, GFSK)
+            and abs(signal.freq - self.freq) < 60e3
+            and abs(signal.drate / self.drate - 1) < 0.03
+            and request in signal.bits
+        ):
+            return "simulated sensor: answered a request", [
+                self._signal(SENSOR_ID + b"\x81CT-SIM-0042")
+            ]
+        return "", []
+
+
+class SimulatedDongle:
+    """The methods of a pyusb DeviceHandle that rflib uses.
+
+    devices are the radio devices in range; pass an empty list for silence. sent
+    collects every transmission for inspection. All methods are thread-safe.
+    """
+
+    # pylint: disable=invalid-name
+
+    def __init__(self, devices: list | None = None, seed: int = 1):
+        """Boot the firmware and switch the devices on."""
+        self.devices = [Gate(), Sensor()] if devices is None else devices
+        self.noise = random.Random(seed)
+        self.sent: list[Signal] = []
+        self.serial = b"SIMULATED"
+        self._lock = threading.Condition()
+        self._gone: str | None = None
+        self._input = bytearray()
+        self._output: deque[bytes] = deque()
+        self._on_air: list[tuple[Signal, float]] = []
+        now = time.monotonic()
+        self._due = [now + 0.3 + index for index in range(len(self.devices))]
+        self._next_noise = self._next_sweep = 0.0
+        self.boot()
+
+    def boot(self) -> None:
+        """Set every register and firmware variable to its power-on value."""
+        self.memory = bytearray(0x10000)
+        self.memory[BASE : BASE + SIZE] = const.FAKE_MEM_DF00[:SIZE]
+        self.memory[BASE + 0x36] = 0x11
+        self.memory[rflib.X_T2PR] = 0xDC
+        self.mode = const.RFST_SRX
+        self.codes = [0, 0]
+        self.aes = 0
+        self.amplifier = 0
+        self.blocksize = 0
+        self.sweep = 0
+        self.pending = b""
+        self.pending_length = 0
+        self.channels = bytes(range(83))
+        self.mac = [0, 6, 0, 83, 83, 0, 0, 0, 0, 0, 0, 0]
+        self._strobe(self.mode)
+
+    # DeviceHandle interface --------------------------------------------------
+
+    def claimInterface(self, _interface: int) -> None:
+        """Accept the claim unless the dongle is gone."""
+        self._check()
+
+    def releaseInterface(self) -> None:
+        """Accept the release."""
+
+    def finalize(self) -> None:
+        """Release nothing; pyusb frees the operating system's handle here."""
+
+    def bulkWrite(self, _endpoint: int, data: bytes, _timeout: int = 100) -> int:
+        """Collect packets into a command and run it when it is complete."""
+        with self._lock:
+            self._check()
+            self._input += data
+            while len(self._input) >= 4:
+                app, cmd, length = struct.unpack("<BBH", self._input[:4])
+                if len(self._input) < 4 + length:
+                    break
+                body = bytes(self._input[4 : 4 + length])
+                del self._input[: 4 + length]
+                self._command(app, cmd, body)
+            self._lock.notify_all()
+        return len(data)
+
+    def bulkRead(self, _endpoint: int, size: int, timeout: int = 100) -> bytes:
+        """Return the next message, waiting for replies and radio traffic."""
+        deadline = time.monotonic() + timeout / 1000
+        with self._lock:
+            while True:
+                self._check()
+                self._advance(time.monotonic())
+                if self._output:
+                    message = self._output.popleft()
+                    if len(message) > size:
+                        self._output.appendleft(message[size:])
+                    return message[:size]
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise USBTimeoutError(
+                        "Operation timed out", error_code=-7, errno=errno.ETIMEDOUT
+                    )
+                self._lock.wait(min(remaining, 0.01))
+
+    def controlMsg(self, kind, request, data, value=0, index=0, timeout=100):
+        """Answer the firmware's endpoint 0 requests."""
+        # pylint: disable=unused-argument
+        with self._lock:
+            self._check()
+            if not kind & 0x80:
+                if request == const.EP0_CMD_POKEX:
+                    self._poke(value, bytes(data))
+                return len(data)
+            if request == const.EP0_CMD_GET_DEBUG_CODES:
+                return list(self.codes)
+            if request == const.EP0_CMD_GET_ADDRESS:
+                return list(b"\xf0\x00" * 20)
+            if request == const.EP0_CMD_PEEKX:
+                return list(self.memory[value : value + data])
+            if request == const.EP0_CMD_RESET and (value, index) == (0x5352, 0x4E54):
+                self._gone = "No such device (it may have been disconnected)"
+            return []
+
+    # Test and training helpers -----------------------------------------------
+
+    def unplug(self) -> None:
+        """Make every further transfer fail like a removed USB device."""
+        with self._lock:
+            self._gone = "No such device (it may have been disconnected)"
+            self._lock.notify_all()
+
+    def air(self, signal: Signal) -> None:
+        """Put a signal on the air now."""
+        with self._lock:
+            self._hear(signal)
+            self._lock.notify_all()
+
+    def inject(self, payload: bytes) -> None:
+        """Deliver a received packet regardless of the radio settings."""
+        with self._lock:
+            self._reply(const.APP_NIC, const.NIC_RECV, payload)
+            self._lock.notify_all()
+
+    @property
+    def radio(self) -> RadioSettings:
+        """Return the current register settings."""
+        return RadioSettings(self.memory[BASE : BASE + SIZE], 24, self.blocksize)
+
+    # Firmware ----------------------------------------------------------------
+
+    def _check(self) -> None:
+        """Raise pyusb's error for a missing device."""
+        if self._gone:
+            raise USBError(self._gone, error_code=-4, errno=errno.ENODEV)
+
+    def _reply(self, app: int, cmd: int, payload: bytes) -> None:
+        """Queue one message to the host."""
+        self._output.append(
+            struct.pack("<cBBH", b"@", app, cmd, len(payload)) + payload
+        )
+
+    def _debug(self, text: str) -> None:
+        """Queue one firmware debug message."""
+        self._reply(const.APP_DEBUG, const.DEBUG_CMD_STRING, text.encode())
+
+    def _poke(self, address: int, data: bytes) -> None:
+        """Write memory, except for registers that the chip keeps read-only."""
+        for offset, value in enumerate(data, start=address):
+            if offset == RFST:
+                self._strobe(value)
+            elif not BASE + 0x36 <= offset < BASE + SIZE:
+                self.memory[offset & 0xFFFF] = value
+
+    def _strobe(self, strobe: int) -> None:
+        """Change the radio state."""
+        if strobe in MARC_BY_STROBE:
+            self.memory[BASE + 0x3B] = MARC_BY_STROBE[strobe]
+
+    @property
+    def _receiving(self) -> bool:
+        """Return whether the radio is listening."""
+        return self.memory[BASE + 0x3B] == const.MARC_STATE_RX
+
+    def _command(self, app: int, cmd: int, data: bytes) -> None:
+        """Run one command and queue its reply."""
+        if app == const.APP_SYSTEM:
+            reply = self._system(cmd, data)
+        elif app == const.APP_NIC:
+            reply = self._network(cmd, data)
+        else:
+            reply = None
+        if reply is not None:
+            self._reply(app, cmd, reply)
+
+    def _system(self, cmd: int, data: bytes) -> bytes | None:
+        """Answer a system command."""
+        if cmd == const.SYS_CMD_PEEK:
+            self._measure()
+            count, address = struct.unpack("<HH", data[:4])
+            return bytes(self.memory[address : address + count])
+        if cmd == const.SYS_CMD_POKE:
+            self._poke(int.from_bytes(data[:2], "little"), data[2:])
+            return b"\0\0"
+        if cmd == const.SYS_CMD_RFMODE:
+            self.mode = data[0]
+            self._strobe(self.mode)
+        elif cmd == const.SYS_CMD_CLEAR_CODES:
+            self.codes = [0, 0]
+        elif cmd == const.SYS_CMD_RESET and data.startswith(b"RESET_NOW"):
+            self._gone = "No such device (it may have been disconnected)"
+        elif cmd == const.SYS_CMD_BOOTLOADER:
+            self._gone = "No such device (it may have been disconnected)"
+        fixed = {
+            const.SYS_CMD_STATUS: b"UNIMPLEMENTED",
+            const.SYS_CMD_POKE_REG: b"\0\0",
+            const.SYS_CMD_GET_CLOCK: struct.pack("<I", int(time.monotonic() * 1000)),
+            const.SYS_CMD_BUILDTYPE: b"YARDSTICKONE r0000 simulated\0",
+            const.SYS_CMD_COMPILER: b"SDCCv370",
+            const.SYS_CMD_PARTNUM: b"\x11",
+            const.SYS_CMD_DEVICE_SERIAL_NUMBER: self.serial,
+        }
+        return fixed.get(cmd, data)
+
+    def _network(self, cmd: int, data: bytes) -> bytes | None:
+        """Answer a radio, encryption, spectrum, or hopping command."""
+        if cmd == const.NIC_XMIT:
+            if self.mac[0] != const.FHSS_STATE_NONHOPPING:
+                self._debug("crap, please use FHSSxmit() instead!")
+                return None
+            length = int.from_bytes(data[:2], "little")
+            self._transmit(data[6 : 6 + length])
+            return b"\x01"
+        if cmd in (const.NIC_LONG_XMIT, const.NIC_LONG_XMIT_MORE):
+            return self._transmit_long(cmd, data)
+        if cmd == const.NIC_SET_RECV_LARGE:
+            self.blocksize = int.from_bytes(data[:2], "little")
+            self._strobe(const.RFST_SRX if self.blocksize else const.RFST_SIDLE)
+            return data[:1]
+        if cmd == const.NIC_SET_AES_MODE:
+            self.aes = data[0]
+        elif cmd == const.NIC_GET_AES_MODE:
+            return bytes([self.aes])
+        elif cmd == const.NIC_SET_AMP_MODE:
+            self.amplifier = data[0] & 1
+        elif cmd == const.NIC_GET_AMP_MODE:
+            return bytes([self.amplifier])
+        elif cmd in (rflib.RFCAT_START_SPECAN, rflib.RFCAT_STOP_SPECAN):
+            self._start_sweeps(data[0] if cmd == rflib.RFCAT_START_SPECAN else 0)
+        elif cmd >= const.FHSS_SET_CHANNELS:
+            return self._hopping(cmd, data)
+        return data
+
+    def _transmit(self, payload: bytes) -> None:
+        """Put a packet on the air and let the devices react."""
+        signal = transmitted(self.radio, payload)
+        self.sent.append(signal)
+        self._on_air.append((signal, time.monotonic() + signal.seconds))
+        for device in self.devices:
+            message, answers = device.hears(signal)
+            if message:
+                self._debug(message)
+            for answer in answers:
+                self._hear(answer)
+
+    def _transmit_long(self, cmd: int, data: bytes) -> bytes:
+        """Collect the pieces of a long frame and send it when it ends."""
+        if cmd == const.NIC_LONG_XMIT:
+            if self.mac[0] != const.FHSS_STATE_NONHOPPING:
+                return b"\xef"
+            self.pending_length = int.from_bytes(data[:2], "little")
+            self.pending = data[3:]
+            # The firmware changes these and does not change them back.
+            self.memory[rflib.PKTCTRL0] &= 0xFC
+            self.memory[rflib.PKTLEN] = self.pending_length & 0xFF
+        elif data[0]:
+            self.pending += data[1 : 1 + data[0]]
+        elif len(self.pending) < self.pending_length:
+            self.pending = b""
+            return b"\xec"
+        else:
+            self._transmit(self.pending[: self.pending_length])
+            self.pending = b""
+        return b"\0"
+
+    def _hopping(self, cmd: int, data: bytes) -> bytes:
+        """Answer a frequency hopping command; nothing hops in real time."""
+        number = int.from_bytes(data[:4], "little")
+        if cmd == const.FHSS_SET_CHANNELS:
+            count = data[0]
+            self.channels = data[2 : 2 + count] + self.channels[count:]
+            self.mac[3] = count
+            return struct.pack("<H", count)
+        if cmd == const.FHSS_GET_CHANNELS:
+            return self.channels[: self.mac[3]]
+        if cmd == const.FHSS_NEXT_CHANNEL:
+            self.mac[5] = (self.mac[5] + 1) % self.mac[4]
+            self.memory[rflib.CHANNR] = self.channels[self.mac[5]]
+            return bytes([self.channels[self.mac[5]]])
+        if cmd == const.FHSS_CHANGE_CHANNEL:
+            self.memory[rflib.CHANNR] = data[0]
+            self._strobe(const.RFST_SRX)
+        elif cmd == const.FHSS_XMIT:
+            self._transmit(data[1 : 1 + data[0]])
+            return data[:1]
+        elif cmd == const.FHSS_SET_MAC_THRESHOLD:
+            self.mac[1] = data[0]
+        elif cmd == const.FHSS_GET_MAC_THRESHOLD:
+            return struct.pack("<HH", self.mac[1], self.mac[2])
+        elif cmd == const.FHSS_GET_MAC_DATA:
+            return struct.pack("<BHHHHHHHHBBH", *self.mac)
+        elif cmd == const.FHSS_SET_STATE:
+            self.mac[0] = number
+        elif cmd == const.FHSS_GET_STATE:
+            return bytes([self.mac[0]])
+        elif cmd == const.FHSS_START_SYNC:
+            self.mac[0] = const.FHSS_STATE_SYNCHING
+        return data[:1] or b"\0"
+
+    def _start_sweeps(self, count: int) -> None:
+        """Start or stop spectrum sweeps, changing registers like the firmware."""
+        self.sweep = count
+        if count:
+            for register, value in (
+                (rflib.PKTCTRL1, 0xE5),
+                (rflib.PKTCTRL0, 0x04),
+                (rflib.FSCTRL1, 0x12),
+                (rflib.FSCTRL0, 0x00),
+                (rflib.MCSM0, 0x10),
+            ):
+                self.memory[register] = value
+            self.memory[rflib.AGCCTRL2] |= 0xC0
+
+    # Radio environment -------------------------------------------------------
+
+    def _advance(self, now: float) -> None:
+        """Let time pass: transmissions start and end, and sweeps complete."""
+        self._on_air = [item for item in self._on_air if item[1] > now]
+        for index, device in enumerate(self.devices):
+            if now >= self._due[index]:
+                self._due[index] = now + device.period * self.noise.uniform(0.8, 1.2)
+                for signal in device.signals(now):
+                    self._hear(signal)
+        radio = self.radio
+        if self.sweep:
+            if now >= self._next_sweep:
+                self._next_sweep = now + self.sweep * 0.002
+                levels = (
+                    self._level(radio.freq + index * radio.chanspc, radio.chanspc)
+                    for index in range(self.sweep)
+                )
+                self._reply(const.APP_SPECAN, 1, bytes(map(_rssi_byte, levels)))
+        elif self._receiving and radio.syncmode == 0 and now >= self._next_noise:
+            # Without any qualifier the receiver turns noise into packets.
+            self._next_noise = now + radio.airtime(radio.length)
+            self._reply(
+                const.APP_NIC, const.NIC_RECV, self.noise.randbytes(radio.length)
+            )
+
+    def _hear(self, signal: Signal) -> None:
+        """Deliver a signal if the receiver is on and its settings fit."""
+        self._on_air.append((signal, time.monotonic() + signal.seconds))
+        if self._receiving and not self.sweep:
+            payload = received(signal, self.radio, self.noise)
+            if payload is not None:
+                self._reply(const.APP_NIC, const.NIC_RECV, payload)
+
+    def _level(self, freq: float, width: float) -> float:
+        """Return the signal strength around a frequency, in dBm."""
+        level = NOISE_FLOOR + self.noise.gauss(0, 1.5)
+        for signal, _ in self._on_air:
+            distance = abs(signal.freq - freq) / max(width, 50e3)
+            level = max(level, signal.level - 30 * max(0.0, distance - 0.5))
+        return level
+
+    def _measure(self) -> None:
+        """Update the RSSI register before the host reads it."""
+        radio = self.radio
+        level = self._level(radio.carrier, radio.chanbw) if self._receiving else -120
+        self.memory[BASE + 0x3A] = _rssi_byte(level)
+
+
+def _rssi_byte(level: float) -> int:
+    """Return a level in dBm as an RSSI register value."""
+    return int(max(-128, min(127, (level + RSSI_OFFSET) * 2))) & 0xFF
+
+
+Factory = Callable[[], SimulatedDongle]

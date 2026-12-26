@@ -1,8 +1,7 @@
-"""Finite option lists for command arguments, with rflib's constant values.
+"""Finite option lists for command arguments, with the values the radio uses.
 
-Values are written out instead of imported so that completion, help, and saved
-settings work without loading rflib. Tests compare every value with rflib.
-Limits quoted in descriptions come from TI's CC1110Fx/CC1111Fx datasheet.
+Names follow rflib's constants, and tests compare every value with them. Limits
+quoted in descriptions come from TI's CC1110Fx/CC1111Fx datasheet.
 """
 
 from ctui import CompletionItem
@@ -96,17 +95,14 @@ class CarrierThreshold(Choice):
 
     label = "absolute threshold"
     options = (
+        Option("0", 0, "At the AGC target level"),
         *(
-            Option(
-                str(step),
-                step,
-                (
-                    "At the AGC target level"
-                    if step == 0
-                    else f"{abs(step)} dB {'above' if step > 0 else 'below'} the AGC target"
-                ),
-            )
-            for step in (0, 1, 2, 3, 4, 5, 6, 7, -1, -2, -3, -4, -5, -6, -7)
+            Option(str(step), step, f"{step} dB above the AGC target")
+            for step in range(1, 8)
+        ),
+        *(
+            Option(f"-{step}", -step, f"{step} dB below the AGC target")
+            for step in range(1, 8)
         ),
         Option("-8", -8, "Absolute threshold disabled"),
     )
@@ -335,9 +331,9 @@ class UsbApp(Choice):
     )
 
     @classmethod
-    def find(cls, text: str) -> Option | None:
+    def lookup(cls, text: str) -> Option | None:
         """Also accept any other application number from 0 to 255."""
-        option = super().find(text)
+        option = super().lookup(text)
         if option is None:
             try:
                 number = int(text, 0)

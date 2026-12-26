@@ -246,7 +246,7 @@ class RegisterName(int):
                 address = -1
             if not 0 <= address <= 0xFFFF:
                 raise CommandValidationError(
-                    "register must be a name such as MDMCFG2 or an address such as 0xdf0e"
+                    "register must be a name such as MDMCFG2, or an address"
                 )
             register = BY_ADDRESS.get(address)
         else:

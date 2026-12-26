@@ -41,7 +41,7 @@ class Choice(str):
 
     def __new__(cls, text):
         """Return the canonical choice for text, or raise with all valid names."""
-        option = cls.find(str(text))
+        option = cls.lookup(str(text))
         if option is None:
             names = ", ".join(item.name for item in cls.options)
             raise CommandValidationError(f"{cls.label} must be one of: {names}")
@@ -60,7 +60,7 @@ class Choice(str):
         return text.strip().upper().translate(str.maketrans("-/ ", "___"))
 
     @classmethod
-    def find(cls, text: str) -> Option | None:
+    def lookup(cls, text: str) -> Option | None:
         """Return the option matching text, or None."""
         key = cls._key(text)
         keys = {key, *(key.removeprefix(prefix) for prefix in cls.prefixes)}
@@ -102,7 +102,7 @@ class Choice(str):
         return Argument(help=help, completer=cls.complete, flags=flags)
 
 
-class Suggestions(PathCompleter):
+class Suggestions(PathCompleter):  # pylint: disable=too-few-public-methods
     """Offer values without ever substituting them for submitted text.
 
     ctui leaves arguments with a PathCompleter alone when it expands unique
