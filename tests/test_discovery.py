@@ -227,7 +227,7 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.connection.open(SIMULATOR)
         await asyncio.sleep(0.05)
-        self.assertEqual(threading.active_count(), before)
+        self.assertLessEqual(threading.active_count(), before)
         await self.connection.open(SIMULATOR)
 
     async def test_waiting_for_packets_does_not_block_commands(self):

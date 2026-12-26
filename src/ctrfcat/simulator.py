@@ -4,8 +4,9 @@ The simulator replaces only the USB handle, so rflib and everything above it run
 unchanged. It models what the RfCat firmware does with each command, and enough
 of the CC1111's packet engine that wrong settings fail the way they do on
 hardware: another data rate stretches bits, a wrong sync word receives nothing,
-and a bad CRC drops the packet. It does not encrypt, hop in time, or model weak
-signals, and it proves nothing about a real dongle.
+and a bad CRC drops the packet. Known firmware defects are included. It does not
+encrypt, hop in time, or model weak signals, and it proves nothing about a real
+dongle.
 """
 
 import errno
@@ -37,6 +38,8 @@ MARC_BY_STROBE = {
     const.RFST_STX: const.MARC_STATE_TX,
     const.RFST_SIDLE: const.MARC_STATE_IDLE,
 }
+HOP_TIMER = 0x10
+SWEEPING = 0x41
 GATE_CODE = 0x5C9A31
 SENSOR_ID = b"\x21\x07"
 
@@ -280,8 +283,12 @@ class SimulatedDongle:
         self.sweep = 0
         self.pending = b""
         self.pending_length = 0
-        self.channels = bytes(range(83))
+        self.channels = bytes(range(83)) + bytes(797)
         self.mac = [0, 6, 0, 83, 83, 0, 0, 0, 0, 0, 0, 0]
+        self.queue: list[bytes] = []
+        self.hung = False
+        self._packet: tuple[Signal, float] | None = None
+        self._late: tuple[float, bytes] | None = None
         self._strobe(self.mode)
 
     # DeviceHandle interface --------------------------------------------------
@@ -345,6 +352,9 @@ class SimulatedDongle:
                 return list(b"\xf0\x00" * 20)
             if request == const.EP0_CMD_PEEKX:
                 return list(self.memory[value : value + data])
+            if request == const.EP0_CMD_PING0:
+                # The firmware echoes the request itself.
+                return list(struct.pack("<BBHHH", kind, request, value, index, data))
             if request == const.EP0_CMD_RESET and (value, index) == (0x5352, 0x4E54):
                 self._gone = 0
             return []
@@ -404,9 +414,12 @@ class SimulatedDongle:
                 self.memory[offset & 0xFFFF] = value
 
     def _strobe(self, strobe: int) -> None:
-        """Change the radio state."""
+        """Change the radio state; leaving transmit mode cuts a packet short."""
         if strobe in MARC_BY_STROBE:
             self.memory[BASE + 0x3B] = MARC_BY_STROBE[strobe]
+        if self._packet and strobe != const.RFST_STX:
+            self._packet = None
+            self._reply(const.APP_NIC, const.NIC_XMIT, b"\x01")
 
     @property
     def _receiving(self) -> bool:
@@ -414,7 +427,14 @@ class SimulatedDongle:
         return self.memory[BASE + 0x3B] == const.MARC_STATE_RX
 
     def _command(self, app: int, cmd: int, data: bytes) -> None:
-        """Run one command and queue its reply."""
+        """Run one command and queue its reply.
+
+        A command that arrives during a packet makes the firmware start the packet
+        over from inside its own handler until its stack is exhausted.
+        """
+        self.hung = self.hung or self._packet is not None
+        if self.hung:
+            return
         if app == const.APP_SYSTEM:
             reply = self._system(cmd, data)
         elif app == const.APP_NIC:
@@ -462,9 +482,14 @@ class SimulatedDongle:
             if self.mac[0] != const.FHSS_STATE_NONHOPPING:
                 self._debug("crap, please use FHSSxmit() instead!")
                 return None
+            if self.mode == const.RFST_STX:
+                self.hung = True
+                return None
             length = int.from_bytes(data[:2], "little")
-            self._transmit(data[6 : 6 + length])
-            return b"\x01"
+            signal = transmitted(self.radio, data[6 : 6 + length])
+            self._strobe(const.RFST_STX)
+            self._packet = (signal, time.monotonic() + signal.seconds)
+            return None
         if cmd in (const.NIC_LONG_XMIT, const.NIC_LONG_XMIT_MORE):
             return self._transmit_long(cmd, data)
         if cmd == const.NIC_SET_RECV_LARGE:
@@ -485,11 +510,9 @@ class SimulatedDongle:
             return self._hopping(cmd, data)
         return data
 
-    def _transmit(self, payload: bytes) -> None:
-        """Put a packet on the air and let the devices react."""
-        signal = transmitted(self.radio, payload)
+    def _transmit(self, signal: Signal) -> None:
+        """Finish a transmission and let the devices react."""
         self.sent.append(signal)
-        self._on_air.append((signal, time.monotonic() + signal.seconds))
         for device in self.devices:
             message, answers = device.hears(signal)
             if message:
@@ -497,7 +520,7 @@ class SimulatedDongle:
             for answer in answers:
                 self._hear(answer)
 
-    def _transmit_long(self, cmd: int, data: bytes) -> bytes:
+    def _transmit_long(self, cmd: int, data: bytes) -> bytes | None:
         """Collect the pieces of a long frame and send it when it ends."""
         if cmd == const.NIC_LONG_XMIT:
             if self.mac[0] != const.FHSS_STATE_NONHOPPING:
@@ -516,7 +539,10 @@ class SimulatedDongle:
             if len(frame) < length:
                 return b"\xec"
             if length:
-                self._transmit(frame[:length])
+                signal = transmitted(self.radio, frame[:length])
+                self._late = (time.monotonic() + signal.seconds, b"\0")
+                self._transmit(signal)
+                return None
         return b"\0"
 
     def _hopping(self, cmd: int, data: bytes) -> bytes:
@@ -530,15 +556,19 @@ class SimulatedDongle:
         if cmd == const.FHSS_GET_CHANNELS:
             return self.channels[: self.mac[3]]
         if cmd == const.FHSS_NEXT_CHANNEL:
-            self.mac[5] = (self.mac[5] + 1) % self.mac[4]
-            self.memory[rflib.CHANNR] = self.channels[self.mac[5]]
-            return bytes([self.channels[self.mac[5]]])
+            # The firmware uses the channel it found as the position of another.
+            self.mac[5] = (self.mac[5] + 1) % len(self.channels)
+            channel = self.channels[self.mac[5]]
+            self.memory[rflib.CHANNR] = self.channels[channel]
+            return bytes([channel])
         if cmd == const.FHSS_CHANGE_CHANNEL:
             self.memory[rflib.CHANNR] = data[0]
             self._strobe(const.RFST_SRX)
         elif cmd == const.FHSS_XMIT:
-            self._transmit(data[1 : 1 + data[0]])
+            self._queue(data[1 : 1 + data[0]])
             return data[:1]
+        elif cmd in (const.FHSS_START_HOPPING, const.FHSS_STOP_HOPPING):
+            self._run_timer(cmd == const.FHSS_START_HOPPING)
         elif cmd == const.FHSS_SET_MAC_THRESHOLD:
             self.mac[1] = data[0]
         elif cmd == const.FHSS_GET_MAC_THRESHOLD:
@@ -547,15 +577,37 @@ class SimulatedDongle:
             return struct.pack("<BHHHHHHHHBBH", *self.mac)
         elif cmd == const.FHSS_SET_STATE:
             self.mac[0] = number
+            self._run_timer(number >= const.FHSS_STATE_SYNCHED)
         elif cmd == const.FHSS_GET_STATE:
             return bytes([self.mac[0]])
         elif cmd == const.FHSS_START_SYNC:
             self.mac[0] = const.FHSS_STATE_SYNCHING
         return data[:1] or b"\0"
 
+    def _run_timer(self, running: bool) -> None:
+        """Start or stop the hop timer, which also sends queued packets."""
+        control = self.memory[rflib.X_T2CTL] & ~HOP_TIMER
+        self.memory[rflib.X_T2CTL] = control | (HOP_TIMER if running else 0)
+        if self.mac[0] >= const.FHSS_STATE_SYNCHED and running:
+            for payload in self.queue:
+                self._transmit(transmitted(self.radio, payload))
+            self.queue.clear()
+
+    def _queue(self, payload: bytes) -> None:
+        """Queue a packet for the next hop, answering alike in every case."""
+        if len(self.queue) == 2:
+            self._debug("still waiting on the last packet")
+            return
+        if self.radio.variable:
+            # The length byte is sent twice, and the last byte is lost.
+            payload = bytes([len(payload)]) + payload[:-1]
+        self.queue.append(payload)
+        self._run_timer(bool(self.memory[rflib.X_T2CTL] & HOP_TIMER))
+
     def _start_sweeps(self, count: int) -> None:
         """Start or stop spectrum sweeps, changing registers like the firmware."""
         self.sweep = count
+        self.mac[0] = SWEEPING if count else const.FHSS_STATE_NONHOPPING
         if count:
             for register, value in (
                 (rflib.PKTCTRL1, 0xE5),
@@ -572,6 +624,14 @@ class SimulatedDongle:
     def _advance(self, now: float) -> None:
         """Let time pass: transmissions start and end, and sweeps complete."""
         self._on_air = [item for item in self._on_air if item[1] > now]
+        if self._packet and now >= self._packet[1]:
+            signal, self._packet = self._packet[0], None
+            self._strobe(self.mode)
+            self._reply(const.APP_NIC, const.NIC_XMIT, b"\x01")
+            self._transmit(signal)
+        if self._late and now >= self._late[0]:
+            self._reply(const.APP_NIC, const.NIC_LONG_XMIT_MORE, self._late[1])
+            self._late = None
         for index, device in enumerate(self.devices):
             if now >= self._due[index]:
                 self._due[index] = now + device.period * self.noise.uniform(0.8, 1.2)

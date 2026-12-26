@@ -13,6 +13,7 @@ from ctui import CommandError
 from support import simulated
 from usb.core import USBError, USBTimeoutError
 
+from ctrfcat.bits import from_bits
 from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
 from ctrfcat.options import Modulation, SyncMode
 from ctrfcat.simulator import Gate, Sensor, SimulatedDongle
@@ -323,6 +324,48 @@ class TransmitTests(unittest.TestCase):
             dongle.transmit(bytes(5000))
             self.assertEqual(len(handle.sent[0].bits), 5000 * 8)
 
+    def _slow(self, dongle):
+        """Set a rate at which 60 bytes take half a second."""
+        dongle.setMdmDRate(1000)
+        dongle.makePktFLEN(60)
+        dongle.snapshot()
+
+    def test_packet_can_be_aborted(self):
+        """A control request ends a packet; a command would hang the firmware."""
+        with simulated() as (dongle, handle):
+            self._slow(dongle)
+            threading.Timer(0.1, dongle.abort).start()
+            started = time.monotonic()
+            with self.assertRaisesRegex(CommandError, "Stopped"):
+                dongle.transmit(bytes(60))
+            self.assertLess(time.monotonic() - started, 0.4)
+            self.assertEqual((handle.sent, handle.hung), ([], False))
+            self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
+
+    def test_closing_during_a_packet_is_safe(self):
+        """Closing first ends the packet, so the firmware keeps answering."""
+        handle = SimulatedDongle([])
+        dongle = Dongle(handle)
+        self._slow(dongle)
+        threading.Timer(0.1, dongle.interrupt).start()
+        with self.assertRaises(DongleLost):
+            dongle.transmit(bytes(60))
+        dongle.close()
+        self.assertFalse(handle.hung)
+        self.assertEqual(handle.mode, rflib.RFST_SIDLE)
+
+    def test_continuous_mode_is_guarded(self):
+        """Neither a busy channel nor a packet can hang the firmware in TX mode."""
+        with simulated() as (dongle, handle):
+            dongle.setEnableCCA()
+            with self.assertRaisesRegex(CommandError, "cca 0"):
+                dongle.setModeTX()
+            dongle.setEnableCCA(0)
+            dongle.setModeTX()
+            with self.assertRaisesRegex(CommandError, "continuously"):
+                dongle.transmit(b"test")
+            self.assertFalse(handle.hung)
+
     def test_busy_channel_is_an_error(self):
         """The firmware claims success although nothing was transmitted."""
         with simulated() as (dongle, handle):
@@ -344,6 +387,59 @@ class TransmitTests(unittest.TestCase):
             ):
                 dongle.transmit(b"test")
             self.assertIn("hop xmit", str(caught.exception))
+
+
+class HoppingTests(unittest.TestCase):
+    """Hopping commands do what they say, unlike the firmware's."""
+
+    def test_next_channel_follows_the_list(self):
+        """Stepping tunes to the reported channel and starts over at the end."""
+        with simulated() as (dongle, handle):
+            dongle.load_channels([20, 7, 33])
+            seen = []
+            for _ in range(83):
+                channel = dongle.nextChannel()[0][0]
+                self.assertEqual(handle.memory[rflib.CHANNR], channel)
+                seen.append(channel)
+            self.assertEqual(seen[:4], [7, 33, 20, 7])
+            self.assertEqual(seen[-1], 20)
+
+    def test_packets_while_hopping(self):
+        """Only packets that the firmware sends intact are accepted."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmSyncMode(0)
+            dongle.makePktFLEN(4)
+            with self.assertRaisesRegex(CommandError, "SYNCHED"):
+                dongle.FHSSxmit(b"\x01\x02\x03\x04")
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            self.assertTrue(dongle.hopping)
+            dongle.FHSSxmit(b"\x01\x02\x03\x04")
+            self.assertEqual(from_bits(handle.sent[-1].bits).hex(), "01020304")
+            with self.assertRaisesRegex(CommandError, "at most 240"):
+                dongle.FHSSxmit(bytes(241))
+            dongle.makePktVLEN(20)
+            with self.assertRaisesRegex(CommandError, "variable-length"):
+                dongle.FHSSxmit(b"\x01\x02")
+
+    def test_full_queue_is_reported(self):
+        """The firmware's answer is the same for a queued and a dropped packet."""
+        with simulated() as (dongle, handle):
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            with patch.object(handle, "_run_timer"):
+                dongle.FHSSxmit(b"one")
+                dongle.FHSSxmit(b"two")
+                with self.assertRaisesRegex(CommandError, "already waiting"):
+                    dongle.FHSSxmit(b"three")
+
+    def test_synchronizing_waits_on_a_hop_channel(self):
+        """The radio listens where hopping will continue."""
+        with simulated() as (dongle, handle):
+            dongle.load_channels([20, 7, 33])
+            dongle.mac_SyncCell()
+            self.assertEqual(handle.memory[rflib.CHANNR], 20)
+            self.assertEqual(handle.mac[0], rflib.FHSS_STATE_SYNCHING)
+            with self.assertRaises(CommandError):
+                dongle.mac_SyncCell(7)
 
 
 class SimulatorTests(unittest.TestCase):
