@@ -1,7 +1,8 @@
 """Finite option lists for command arguments, with the values the radio uses.
 
 Names follow rflib's constants, and tests compare every value with them. Limits
-quoted in descriptions come from TI's CC1110Fx/CC1111Fx datasheet.
+quoted in descriptions come from TI's CC1110Fx/CC1111Fx datasheet (SWRS033H), and
+the 2.4 GHz power levels from the CC2510Fx/CC2511Fx datasheet (SWRS055G).
 """
 
 from ctui import CompletionItem
@@ -460,68 +461,39 @@ SYNC_WORDS = (
     ("AAAA", "Preamble pattern, as used by lowball"),
     ("0B0B", "rflib's 900 MHz presets"),
 )
-# Output power from datasheet table 72: (upper limit in Hz, {dBm: PA_TABLE byte}).
-# The limits match rflib's setMaxPower, so its maximum is always the 10 dBm entry.
+# Output power from table 72 in each datasheet: (upper limit in Hz, {dBm: PA_TABLE
+# byte}). Below 1 GHz the limits match rflib's setMaxPower, so its choice is always
+# the 10 dBm entry. The last group is for the 2.4 GHz chips.
 POWER_TABLE = (
     (
         400e6,
-        {
-            10: 0xC2,
-            7: 0xCB,
-            5: 0x85,
-            0: 0x51,
-            -5: 0x2B,
-            -10: 0x34,
-            -15: 0x1C,
-            -20: 0x0D,
-            -30: 0x12,
-        },
+        {10: 0xC2, 7: 0xCB, 5: 0x85, 0: 0x51, -5: 0x2B}
+        | {-10: 0x34, -15: 0x1C, -20: 0x0D, -30: 0x12},
     ),
     (
-        500e6,
-        {
-            10: 0xC0,
-            7: 0xC8,
-            5: 0x84,
-            0: 0x60,
-            -5: 0x2C,
-            -10: 0x34,
-            -15: 0x1D,
-            -20: 0x0E,
-            -30: 0x12,
-        },
+        464e6,
+        {10: 0xC0, 7: 0xC8, 5: 0x84, 0: 0x60, -5: 0x2C}
+        | {-10: 0x34, -15: 0x1D, -20: 0x0E, -30: 0x12},
     ),
     (
         900e6,
-        {
-            10: 0xC2,
-            7: 0xCB,
-            5: 0x84,
-            0: 0x50,
-            -5: 0x8F,
-            -10: 0x27,
-            -15: 0x1E,
-            -20: 0x0E,
-            -30: 0x03,
-        },
+        {10: 0xC2, 7: 0xCB, 5: 0x84, 0: 0x50, -5: 0x8F}
+        | {-10: 0x27, -15: 0x1E, -20: 0x0E, -30: 0x03},
     ),
     (
         1e9,
-        {
-            10: 0xC0,
-            7: 0xC7,
-            5: 0x83,
-            0: 0x8E,
-            -5: 0x57,
-            -10: 0x26,
-            -15: 0x1D,
-            -20: 0x0D,
-            -30: 0x03,
-        },
+        {10: 0xC0, 7: 0xC7, 5: 0x83, 0: 0x8E, -5: 0x57}
+        | {-10: 0x26, -15: 0x1D, -20: 0x0D, -30: 0x03},
+    ),
+    (
+        3e9,
+        {1: 0xFF, 0: 0xFE, -2: 0xBF, -4: 0xAA, -6: 0x7F, -8: 0x99}
+        | {-10: 0xCB, -12: 0x95, -14: 0x59, -16: 0x87, -18: 0xC8, -20: 0xC1}
+        | {-22: 0x83, -24: 0x53, -26: 0x54, -28: 0x41, -30: 0x44},
     ),
 )
 
 
 def power_levels(freq: float) -> dict[int, int]:
-    """Return dBm to PA_TABLE bytes for a frequency, empty when TI lists none."""
-    return next((levels for limit, levels in POWER_TABLE if freq < limit), {})
+    """Return dBm to PA_TABLE bytes for a frequency, highest level first."""
+    return next((levels for limit, levels in POWER_TABLE if freq <= limit), {})

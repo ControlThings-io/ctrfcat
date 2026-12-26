@@ -207,15 +207,8 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
     @property
     def power_dbm(self) -> int | None:
         """Return the chip's typical output in dBm, or None when TI lists none."""
-        if self.high_band:
-            return None
         levels = options.power_levels(self.freq)
         return next((dbm for dbm, byte in levels.items() if byte == self.power), None)
-
-    @property
-    def high_band(self) -> bool:
-        """Return whether this is a 2.4 GHz chip."""
-        return self["PARTNUM"] & 0x80 != 0
 
     @property
     def signal_bandwidth(self) -> float:

@@ -14,7 +14,6 @@ import struct
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import rflib
@@ -258,7 +257,7 @@ class SimulatedDongle:
         self.sent: list[Signal] = []
         self.serial = b"SIMULATED"
         self._lock = threading.Condition()
-        self._gone: str | None = None
+        self._gone = float("inf")
         self._input = bytearray()
         self._output: deque[bytes] = deque()
         self._on_air: list[tuple[Signal, float]] = []
@@ -347,7 +346,7 @@ class SimulatedDongle:
             if request == const.EP0_CMD_PEEKX:
                 return list(self.memory[value : value + data])
             if request == const.EP0_CMD_RESET and (value, index) == (0x5352, 0x4E54):
-                self._gone = "No such device (it may have been disconnected)"
+                self._gone = 0
             return []
 
     # Test and training helpers -----------------------------------------------
@@ -355,7 +354,7 @@ class SimulatedDongle:
     def unplug(self) -> None:
         """Make every further transfer fail like a removed USB device."""
         with self._lock:
-            self._gone = "No such device (it may have been disconnected)"
+            self._gone = 0
             self._lock.notify_all()
 
     def air(self, signal: Signal) -> None:
@@ -379,8 +378,12 @@ class SimulatedDongle:
 
     def _check(self) -> None:
         """Raise pyusb's error for a missing device."""
-        if self._gone:
-            raise USBError(self._gone, error_code=-4, errno=errno.ENODEV)
+        if time.monotonic() >= self._gone:
+            raise USBError(
+                "No such device (it may have been disconnected)",
+                error_code=-4,
+                errno=errno.ENODEV,
+            )
 
     def _reply(self, app: int, cmd: int, payload: bytes) -> None:
         """Queue one message to the host."""
@@ -421,6 +424,8 @@ class SimulatedDongle:
         if reply is not None:
             self._reply(app, cmd, reply)
 
+    # pylint: disable=too-many-return-statements
+
     def _system(self, cmd: int, data: bytes) -> bytes | None:
         """Answer a system command."""
         if cmd == const.SYS_CMD_PEEK:
@@ -435,10 +440,11 @@ class SimulatedDongle:
             self._strobe(self.mode)
         elif cmd == const.SYS_CMD_CLEAR_CODES:
             self.codes = [0, 0]
-        elif cmd == const.SYS_CMD_RESET and data.startswith(b"RESET_NOW"):
-            self._gone = "No such device (it may have been disconnected)"
-        elif cmd == const.SYS_CMD_BOOTLOADER:
-            self._gone = "No such device (it may have been disconnected)"
+        elif cmd == const.SYS_CMD_BOOTLOADER or (
+            cmd == const.SYS_CMD_RESET and data.startswith(b"RESET_NOW")
+        ):
+            # The firmware answers first and disappears shortly afterwards.
+            self._gone = time.monotonic() + 0.2
         fixed = {
             const.SYS_CMD_STATUS: b"UNIMPLEMENTED",
             const.SYS_CMD_POKE_REG: b"\0\0",
@@ -611,6 +617,3 @@ class SimulatedDongle:
 def _rssi_byte(level: float) -> int:
     """Return a level in dBm as an RSSI register value."""
     return int(max(-128, min(127, (level + RSSI_OFFSET) * 2))) & 0xFF
-
-
-Factory = Callable[[], SimulatedDongle]

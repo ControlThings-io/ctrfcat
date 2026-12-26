@@ -18,6 +18,7 @@ import rflib
 import usb
 from ctui import CommandError
 
+from ctrfcat.options import power_levels
 from ctrfcat.payloads import ascii_view
 from ctrfcat.settings import RadioSettings
 
@@ -96,6 +97,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self._mail = threading.Condition()
         self._mailbox: dict[tuple[int, int], deque] = {}
         self._closed = False
+        self._interrupted = False
         self.lost = ""
         self.log: deque[tuple[float, str]] = deque(maxlen=200)
         self.stop_sending = threading.Event()
@@ -202,6 +204,13 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
             queue.append((payload, now))
             self._mail.notify_all()
 
+    def interrupt(self) -> None:
+        """Make calls that are waiting for the dongle fail now, before close."""
+        self.stop_sending.set()
+        with self._mail:
+            self._interrupted = True
+            self._mail.notify_all()
+
     def _lose(self, reason: str) -> None:
         """Mark the dongle as gone, wake waiting callers, and report it once."""
         with self._mail:
@@ -220,8 +229,8 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
                 for key, queue in self._mailbox.items():
                     if queue and key[0] == app and cmd in (None, key[1]):
                         return queue.popleft()
-                if self.lost:
-                    raise DongleLost(self.lost)
+                if self.lost or self._interrupted:
+                    raise DongleLost(self.lost or "The dongle is being stopped")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise DongleTimeout()
@@ -295,6 +304,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
             return
         go = getattr(self, "_threadGo", None)
         self.stop_sending.clear()
+        self._interrupted = False
         if idle and go and go.is_set() and not (self.lost or self._safemode):
             with suppress(CommandError):
                 mode = bytes([rflib.RFST_SIDLE])
@@ -329,6 +339,15 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
     def setFreq(self, freq=902000000, mhz=24, radiocfg=None, applyConfig=True):
         """Round to the nearest frequency step; rflib always rounds down."""
         super().setFreq(freq + mhz * 1e6 / 2**17, mhz, radiocfg, applyConfig)
+
+    def setMaxPower(self, radiocfg=None, invert=False):
+        """Use TI's highest setting for this chip and its crystal.
+
+        rflib assumes a 24 MHz crystal and has no values for 2.4 GHz chips, where
+        its choice means about -20 dBm.
+        """
+        levels = power_levels(self.snapshot().freq)
+        self.setPower(levels[max(levels)], invert=invert)
 
     def setMdmChanBW(self, bw, mhz=24, radiocfg=None):
         """Also set the receiver front end for the filter width.
