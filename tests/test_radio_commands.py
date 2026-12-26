@@ -68,17 +68,17 @@ class SettingCommandTests(AppTestCase):
                 )
 
     async def test_get_reads_every_setting(self):
-        """get answers with one line per name, and with all without a name."""
+        """get answers with a name's label and value, and with all without a name."""
         await self.start()
         for group in ("radio", "modem", "packet"):
             names = await self.complete(f"{group} get ")
             every = normal(await self.run_command(f"{group} get"))
             for name in names:
                 with self.subTest(group=group, setting=name):
-                    line = await self.run_command(f"{group} get {name}")
-                    self.assertRegex(line, r"^[A-Z][^:\n]+: \S.*$")
+                    text = await self.run_command(f"{group} get {name}")
+                    self.assertRegex(text, r"^[A-Z][^:\n]+: \S.*(\n  \S.*)?$")
                     if name not in ("rssi", "lqi", "freqest"):
-                        self.assertIn(normal(line), every)
+                        self.assertIn(normal(text), every)
         self.assertEqual(
             {name for name, item in SETTINGS.items() if item.component == "modem"},
             set(await self.complete("modem get ")),

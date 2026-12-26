@@ -48,6 +48,7 @@ class TextTests(unittest.TestCase):
     def test_aligned(self):
         """Values share a column, and empty ones leave no spaces behind."""
         self.assertEqual(aligned([("a", "1"), ("long", "")], "  "), "  a     1\n  long")
+        self.assertEqual(aligned([("a", "1\n2"), ("bc", "3")]), "a   1\n    2\nbc  3")
         self.assertEqual(aligned([]), "")
 
     def test_notes_fit_the_window(self):

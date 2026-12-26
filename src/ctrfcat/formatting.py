@@ -58,11 +58,16 @@ def plural(count: int, noun: str) -> str:
 
 
 def aligned(rows: Iterable[tuple[str, str]], indent: str = "") -> str:
-    """Return name and value pairs with the values in one column."""
+    """Return name and value pairs with the values in one column.
+
+    Further lines of a value begin in that column too.
+    """
     rows = list(rows)
     width = max((len(name) for name, _ in rows), default=0)
+    margin = "\n" + " " * (len(indent) + width + 2)
     return "\n".join(
-        f"{indent}{name:<{width}}  {value}".rstrip() for name, value in rows
+        f"{indent}{name:<{width}}  {value}".rstrip().replace("\n", margin)
+        for name, value in rows
     )
 
 

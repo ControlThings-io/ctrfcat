@@ -419,8 +419,9 @@ def _show_cca(radio: RadioSettings) -> str:
     """Return the clear channel mode and its thresholds."""
     cca = radio.cca
     return (
-        f"{_named(options.CcaMode, cca['mode'])}; absthresh {cca['absthresh']}, "
-        f"relthresh {cca['relthresh']}, magn {cca['magn']}"
+        f"{_named(options.CcaMode, cca['mode'])}\n"
+        f"  absthresh {cca['absthresh']}, relthresh {cca['relthresh']}, "
+        f"magn {cca['magn']}"
     )
 
 

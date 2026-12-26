@@ -116,10 +116,7 @@ class BitsCommands(RadioApp):
             ("Bits reversed", reverse_bytes(data).hex()),
             ("All reversed", reverse_all(data).hex()),
         ]
-        width = max(len(name) for name, _ in rows) + 2
-        return CommandResult.append(
-            aligned((name, _wrapped(text, width)) for name, text in rows)
-        )
+        return CommandResult.append(aligned(rows))
 
     @command(name="bits invert", arguments={"data": DATA})
     def bits_invert(self, data: Payload):
@@ -406,8 +403,3 @@ class BitsCommands(RadioApp):
         if not several:
             lines.append("Confirm this with other payloads, separated by commas")
         return CommandResult.append("\n".join(lines))
-
-
-def _wrapped(text: str, indent: int) -> str:
-    """Return text whose further lines are indented like the first."""
-    return text.replace("\n", "\n" + " " * indent)
