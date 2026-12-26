@@ -1,7 +1,6 @@
 # Project status
 
-Last reconciled: 2026-12-26, branch `claude/kind-brahmagupta-cinf26`, before the first
-pull request.
+Last reconciled: 2026-12-26, with the first pull request.
 
 ## Current state
 
@@ -15,13 +14,13 @@ pull request.
 
 | What | Result |
 | --- | --- |
-| Unit and interface tests, Linux x86-64, Python 3.11 to 3.14, rfcat 2.0.1 | pass |
-| The same with RfCat's unreleased 3.0.1 (`0618051`) | pass, except the tests for the defects that it has fixed |
+| Unit and interface tests in CI at `bd88c3b`: Linux x86-64 and ARM64, Windows, and macOS, each with Python 3.11 to 3.14 and rfcat 2.0.1 | pass |
+| The same on Linux x86-64 with RfCat's unreleased 3.0.1 (`0618051`) | pass, except the tests for the defects that it has fixed |
 | pyusb itself on a simulated USB bus: search, start, transfers, reset, unplugging | pass |
 | black, isort, pylint | pass |
 | Wheel and sdist, each installed alone and smoke-tested | pass |
 | Terminal UI in tmux, web UI in Chromium, with the simulated dongle | used by hand |
-| Windows, macOS, and Linux ARM64 | only CI can tell |
+| A libusb of the operating system on Windows and macOS | not tried; CI has no USB devices |
 | **A real dongle** | **not done** |
 
 ## Open
