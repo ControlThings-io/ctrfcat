@@ -6,13 +6,21 @@ print while they work and, for some inputs, drop the last byte, fail on Python 3
 or never return. All bit strings are most significant bit first.
 """
 
-from collections.abc import Iterator
+import re
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from ctrfcat.suggestions import Choice, Option
 
 MAX_REPEAT_BITS = 32_768
+# A pause between frames has at least this many zeros, and lasts at least this many
+# times longer than the next shorter run of zeros.
+MIN_GAP = 8
+GAP_RATIO = 3
+# Fewer pulses than this say little about how bits are encoded.
+MIN_PULSES = 8
 
 
 def to_bits(data: bytes) -> str:
@@ -261,6 +269,66 @@ def pulse_text(data: bytes, drate: float) -> str:
         f"{'+' if value == '1' else '-'}{round(count * symbol)}"
         for value, count in run_lengths(to_bits(data))
     )
+
+
+@dataclass(frozen=True)
+class Frame:
+    """The symbols between two pauses, and where they start in the payload."""
+
+    start: int
+    bits: str
+
+
+def low_runs(data: bytes) -> Counter[int]:
+    """Return how often each number of zeros stands between two ones."""
+    bits = to_bits(data).strip("0")
+    return Counter(count for value, count in run_lengths(bits) if value == "0")
+
+
+def find_gap(payloads: Iterable[bytes]) -> int:
+    """Return how many zeros separate frames at least, or 0 if no pause stands out.
+
+    Remotes repeat a short frame, with pauses that last much longer than any low
+    pulse inside it. In a recording without a sync word these pauses are the only
+    way to tell where a frame begins.
+    """
+    lengths = sorted({length for data in payloads for length in low_runs(data)})
+    ratio, gap = max(
+        (
+            (longer / shorter, longer)
+            for shorter, longer in pairwise(lengths)
+            if longer >= MIN_GAP
+        ),
+        default=(0, 0),
+    )
+    return gap if ratio >= GAP_RATIO else 0
+
+
+def split_frames(data: bytes, gap: int) -> list[Frame]:
+    """Return what stands between runs of gap or more zeros."""
+    pattern = rf"1(?:0{{0,{gap - 1}}}1)*"
+    return [
+        Frame(match.start(), match.group())
+        for match in re.finditer(pattern, to_bits(data))
+    ]
+
+
+def pulse_width_bits(frame: str) -> str:
+    """Return the bits of a frame that uses pulse widths, or an empty string.
+
+    Remotes with PT2262, EV1527, and similar chips spend the same time on every bit:
+    a short pause follows a long pulse, and a long one follows a short pulse. This
+    tells them from other codes, for which pulse widths would give wrong bits.
+    """
+    runs = [count for _, count in run_lengths(frame)]
+    pulses, periods = runs[::2], [sum(pair) for pair in zip(runs[::2], runs[1::2])]
+    if (
+        len(periods) < MIN_PULSES
+        or max(periods) - min(periods) > max(periods) / 4
+        or max(pulses) < 2 * min(pulses)
+    ):
+        return ""
+    return _decode_pwm(frame).bits
 
 
 def find_sync_words(

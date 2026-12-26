@@ -121,6 +121,7 @@ bits show aaaa2dd4
 bits decode 66999969 manchester
 bits syncwords aaaaaaaa2dd40102
 bits checksum 21071000010866a7,21071000020868aa
+bits frames e8880000e8880000e888
 bits picture 5a5a5a5a --width 16
 bits whiten ffffffff
 

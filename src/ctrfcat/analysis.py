@@ -5,7 +5,14 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from ctrfcat.bits import ChecksumMatch, find_checksums
+from ctrfcat.bits import (
+    ChecksumMatch,
+    find_checksums,
+    find_gap,
+    from_bits,
+    pulse_width_bits,
+    split_frames,
+)
 from ctrfcat.formatting import Packet, plural
 from ctrfcat.payloads import ascii_view
 from ctrfcat.units import format_milliseconds, format_seconds
@@ -13,6 +20,9 @@ from ctrfcat.units import format_milliseconds, format_seconds
 MAX_PAYLOADS = 10
 MAX_LENGTHS = 6
 MAX_COLUMNS = 32
+MAX_FRAMES = 6
+# Shorter frames than this repeat by chance.
+MIN_FRAME_BITS = 16
 # Fewer packets than this say little about which bytes change.
 ENOUGH = 3
 # A one-byte checksum fits two different payloads by chance once in 65536 tries.
@@ -135,6 +145,30 @@ def payload_table(payloads: list[bytes]) -> str:
     if len(counts) > MAX_PAYLOADS:
         lines.append(f"  and {len(counts) - MAX_PAYLOADS} others")
     return "\n".join(lines)
+
+
+def frame_table(payloads: list[bytes]) -> str:
+    """Return frames that occur repeatedly between pauses, or an empty string.
+
+    Without a sync word, the packets of an OOK remote begin anywhere in a frame. They
+    all differ, and only their frames show that the same code was sent.
+    """
+    gap = find_gap(payloads)
+    if not gap:
+        return ""
+    counts = Counter(
+        frame.bits
+        for payload in payloads
+        for frame in split_frames(payload, gap)
+        if len(frame.bits) >= MIN_FRAME_BITS
+    )
+    lines = [f"Repeated frames, with pauses of {gap} or more zeros between them"]
+    for bits, count in counts.most_common(MAX_FRAMES):
+        if count > 1:
+            lines.append(f"  {count:>5}x  {len(bits)} bits: {from_bits(bits).hex()}")
+            if code := pulse_width_bits(bits):
+                lines.append(f"{'':>9} pulse widths: {code}")
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def structure_table(payloads: list[bytes]) -> str:

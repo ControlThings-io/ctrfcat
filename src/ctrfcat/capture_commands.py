@@ -18,6 +18,7 @@ from tabulate import tabulate
 
 from ctrfcat.analysis import (
     checksum_lines,
+    frame_table,
     payload_table,
     statistics_rows,
     structure_table,
@@ -189,13 +190,19 @@ class CaptureCommands(RadioApp):
         """Compare packets: timing, lengths, changing bytes, and checksums."""
         capture, chosen = await self._chosen(name, packets, direction)
         payloads = [decoded(self.encoding, packet.payload)[0] for packet in chosen]
+        keyed = [
+            payload
+            for packet, payload in zip(chosen, payloads)
+            if packet_tuning(packet, capture.radio).get("modulation") == "ASK_OOK"
+        ]
         rows = [("Capture", capture.name)]
         if capture.radio:
             rows.append(("Radio", capture.radio.summary))
         sections = [
             aligned([*rows, *statistics_rows(chosen)]),
             payload_table(payloads),
-            structure_table(payloads),
+            # Packets that begin anywhere in a frame cannot be compared byte by byte.
+            frame_table(keyed) or structure_table(payloads),
             checksum_lines(payloads),
         ]
         return CommandResult.append("\n\n".join(filter(None, sections)))

@@ -115,6 +115,46 @@ class SearchTests(unittest.TestCase):
         total = bytes([sum(body) & 0xFF])
         self.assertTrue(bits.find_checksums(b"\x99" + body + total))
 
+    def test_frames(self):
+        """Frames are cut where the signal pauses, wherever a payload begins."""
+        frame = "1110100010001110111010001"
+        signal = (frame + "0" * 31) * 4
+        for start in range(0, 40, 7):
+            with self.subTest(start=start):
+                data = bits.from_bits(signal[start:])
+                gap = bits.find_gap([data])
+                self.assertEqual(gap, 31)
+                found = bits.split_frames(data, gap)
+                self.assertEqual([item.bits for item in found[-3:]], [frame] * 3)
+                self.assertEqual(found[-1].start, 3 * 56 - start)
+
+    def test_no_frames(self):
+        """Without a pause that stands out, nothing is cut."""
+        noise = random.Random(7).randbytes(400)
+        for data in (noise, b"", bytes(20), b"\xff" * 20, b"\xaa" * 20, b"\x81"):
+            with self.subTest(data=data[:4]):
+                self.assertEqual(bits.find_gap([data]), 0)
+        self.assertEqual(bits.split_frames(bytes(4), 8), [])
+
+    def test_uneven_pulses(self):
+        """Durations that vary by a symbol do not hide the pauses."""
+        signal = "111000000111110001100000011111000" * 3 + "0" * 40
+        data = bits.from_bits(signal * 2 + "1")
+        self.assertEqual(bits.find_gap([data]), 43)
+        self.assertEqual(len(bits.split_frames(data, 43)), 3)
+
+    def test_pulse_width_bits(self):
+        """Only frames that spend the same time on every bit are decoded."""
+        self.assertEqual(bits.pulse_width_bits("11101000" * 4 + "1"), "101010100")
+        # The same with a symbol more or less per pulse, at three times the rate.
+        self.assertEqual(
+            bits.pulse_width_bits("11111111000011100000000" * 5 + "111"), "10101010100"
+        )
+        manchester = bits.to_bits(bits.encode(b"\xa5\x3c\x77", "manchester"))
+        for frame in (manchester, "10" * 20, "1110" * 12, "11101000", "1", ""):
+            with self.subTest(frame=frame):
+                self.assertEqual(bits.pulse_width_bits(frame), "")
+
     def test_pulse_text(self):
         """Runs of equal bits become durations at the data rate."""
         text = bits.pulse_text(b"\xf0", 1000)

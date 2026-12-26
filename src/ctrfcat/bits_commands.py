@@ -12,17 +12,21 @@ from ctrfcat.bits import (
     encode,
     find_checksums,
     find_doubled_sync_words,
+    find_gap,
     find_manchester,
     find_repeats,
     find_sync_words,
     from_bits,
     invert,
+    low_runs,
     picture,
     pulse_text,
+    pulse_width_bits,
     reverse_all,
     reverse_bytes,
     section,
     shift_left,
+    split_frames,
     whiten,
     xor,
 )
@@ -36,6 +40,7 @@ from ctrfcat.suggestions import Suggestions, measured
 from ctrfcat.units import Baud, Count, Integer, format_baud
 
 MAX_FINDINGS = 20
+MAX_GAPS = 8
 DATA = Argument("Bytes as hex, text:..., or bits:...", completer=complete_payloads)
 WIDTHS = (
     ("8", "One byte per line"),
@@ -77,6 +82,18 @@ def _suggest_ends(context) -> list[CompletionItem]:
     if data is None:
         return []
     return [CompletionItem(str(8 * len(data)), "End of the payload")]
+
+
+def _suggest_gaps(context) -> list[CompletionItem]:
+    """Suggest the longest runs of zeros in the payload that was entered before."""
+    data = context.arguments.get("data")
+    if data is None:
+        return []
+    runs = sorted(low_runs(data).items(), reverse=True)
+    return [
+        CompletionItem(str(length), f"This many zeros occur {plural(count, 'time')}")
+        for length, count in runs[:MAX_GAPS]
+    ]
 
 
 class BitsCommands(RadioApp):
@@ -250,6 +267,42 @@ class BitsCommands(RadioApp):
         ]
         if len(found) > MAX_FINDINGS:
             lines.append(f"and {len(found) - MAX_FINDINGS} more")
+        return CommandResult.append("\n".join(lines))
+
+    @command(
+        name="bits frames",
+        arguments={
+            "data": DATA,
+            "gap": Argument(
+                "Zeros that separate frames; found in the data if omitted",
+                completer=Suggestions(_suggest_gaps),
+                flags=("--gap",),
+            ),
+        },
+    )
+    def bits_frames(self, data: Payload, gap: Count | None = None):
+        """Split what an OOK remote sent into frames, at the pauses between them."""
+        pause = gap or find_gap([data])
+        if not pause:
+            raise CommandError(
+                "No pause is much longer than the others; use --gap to say how many "
+                "zeros separate frames"
+            )
+        frames = split_frames(data, pause)
+        if not frames:
+            raise CommandError("The data is all zeros")
+        lines = [f"Frames with {pause} or more zeros between them:"]
+        shown = set()
+        for frame in frames:
+            payload = from_bits(frame.bits)
+            lines.append(
+                f"From bit {frame.start}, {len(frame.bits)} bits: {payload.hex()}"
+            )
+            code = "" if frame.bits in shown else pulse_width_bits(frame.bits)
+            if code:
+                lines.append(f"  pulse widths: {code}")
+            shown.add(frame.bits)
+            self.remember(Packet(payload, time.time(), "bits"))
         return CommandResult.append("\n".join(lines))
 
     @command(

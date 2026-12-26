@@ -4,6 +4,7 @@ import unittest
 
 from support import AppTestCase
 
+from ctrfcat.bits import from_bits
 from ctrfcat.simulator import Gate
 
 
@@ -72,6 +73,30 @@ class BitsCommandTests(AppTestCase):
         self.assertEqual(
             await self.run_command("bits checksum 0102"), "No known checksum fits"
         )
+
+    async def test_frames(self):
+        """A remote's frames are listed, and suggested for the next command."""
+        frame, code = Gate().frame, f"{0x5C9A31:024b}0"
+        # The recording begins after the first of the 25 pulses.
+        data = from_bits((frame * 3)[4:]).hex()
+        text = await self.run_command(f"bits frames {data}")
+        self.assertEqual(
+            text.splitlines(),
+            [
+                "Frames with 31 or more zeros between them:",
+                "From bit 0, 93 bits: e8eee88e88ee8e888ee888e8",
+                f"  pulse widths: {code[1:]}",
+                "From bit 124, 97 bits: 8e8eee88e88ee8e888ee888e80",
+                f"  pulse widths: {code}",
+                "From bit 252, 97 bits: 8e8eee88e88ee8e888ee888e80",
+            ],
+        )
+        self.assertIn("8e8eee88e88ee8e888ee888e80", await self.complete("bits decode "))
+        found = await self.complete(f"bits frames {data} --gap ")
+        self.assertEqual(found["31"], "This many zeros occur 2 times")
+        self.assertEqual(list(found), ["31", "3", "1"])
+        await self.assert_refused("bits frames aabbccdd", "use --gap to say how many")
+        await self.assert_refused("bits frames 0000 --gap 4", "all zeros")
 
     async def test_pictures_and_pulses(self):
         """Bits become blocks and durations."""

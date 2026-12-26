@@ -22,11 +22,13 @@ from ctrfcat.analysis import (
     statistics_rows,
     structure_table,
 )
+from ctrfcat.bits import from_bits
 from ctrfcat.capture_commands import PacketNumbers
 from ctrfcat.capture_files import choose_format, import_text
 from ctrfcat.formatting import Packet
 from ctrfcat.options import ExportFormat
 from ctrfcat.recording import NewCaptureName, read_radio
+from ctrfcat.simulator import Gate
 
 MOMENT = datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc).timestamp()
 REPORTS = [
@@ -276,6 +278,30 @@ class CaptureCommandTests(AppTestCase):
             "Possible checksum, the same for every payload\n  sum of bytes",
         ):
             self.assertIn(expected, text)
+
+    async def test_repeated_frames(self):
+        """Packets of an OOK remote are compared by their frames."""
+        signal = Gate().frame * 3
+        # The receiver starts anywhere in a frame.
+        payloads = [from_bits(signal[start : start + 320]) for start in (0, 5, 38)]
+        await self.start("modem set modulation ASK_OOK")
+        await self.record("remote", payloads)
+        text = await self.run_command("capture stats remote")
+        self.assertIn(
+            "\n\nRepeated frames, with pauses of 31 or more zeros between them\n",
+            text,
+        )
+        self.assertRegex(
+            text,
+            rf"\n +\d+x  97 bits: 8e8e[0-9a-f]+\n +pulse widths: {0x5C9A31:024b}0",
+        )
+        self.assertNotIn("Bytes of the", text)
+        # The same bytes received with another modulation have no pauses.
+        await self.run_command("modem set modulation 2FSK")
+        await self.record("other", payloads)
+        text = await self.run_command("capture stats other")
+        self.assertNotIn("Repeated frames", text)
+        self.assertIn("Bytes of the 3 packets", text)
 
     async def test_export_and_import(self):
         """JSON brings everything back, also into another project."""
