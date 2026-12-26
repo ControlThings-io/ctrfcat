@@ -20,7 +20,7 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-from support import PATIENCE, READ_TIMEOUT, AppTestCase, busy
+from support import PATIENCE, READ_TIMEOUT, AppTestCase, busy, eventually
 
 from ctrfcat.app import RfcatApp
 from ctrfcat.jobs import Job
@@ -213,8 +213,7 @@ class CommandLineTests(AppTestCase):
         running = asyncio.create_task(
             self.cli("dongle start sim", "radio listen", "capture list")
         )
-        while not any(job.task for job in self.app.jobs.running):
-            await asyncio.sleep(0.005)
+        await eventually(lambda: any(job.task for job in self.app.jobs.running))
         self.handle.unplug()
         status, stdout, stderr = await running
         self.assertEqual(status, 2)
@@ -404,11 +403,10 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             await terminal.wait(lambda: terminal.text.startswith("Spectrum "))
             await terminal.wait(lambda: "Peaks: 433." in terminal.text)
             terminal.press("bits invert 00\n")
-            await asyncio.sleep(0.1)
             terminal.press(F8)
             await terminal.wait(lambda: "Spectrum ended: stopped" in terminal.text)
+            await terminal.wait(lambda: "ff  |.|" in terminal.text)
             self.assertTrue(terminal.text.startswith(before))
-            self.assertIn("ff  |.|", terminal.text)
             self.assertNotIn("latest sweep", terminal.text.partition("Spectrum")[0])
 
     async def test_scrolling_back(self):

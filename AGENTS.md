@@ -69,6 +69,11 @@ one, and `SimulatedDongle.inject` puts a packet on the air. `tests/usb_bus.py` p
 dongles into a simulated USB bus below the real pyusb, for everything about finding,
 opening, and losing them.
 
+CI runners stand still for a third of a second now and then. Let tests wait for what
+they need to see, with `eventually`, `until`, or `begin_xmit` from `tests/support.py`,
+and not for a fixed time. Quote paths with `typed`, since ctui drops the backslashes of
+Windows paths otherwise.
+
 To test another rflib, put its checkout first on `PYTHONPATH`. Failures in
 `tests/test_rfcat_issues.py` then show which defects it has fixed.
 

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import rflib
 import usb
 from ctui import CommandError
-from support import simulated
+from support import simulated, wait_until
 from usb.core import USBError, USBTimeoutError
 
 from ctrfcat.bits import from_bits
@@ -108,7 +108,8 @@ class TransportTests(unittest.TestCase):
         """An answer that arrives after its timeout is discarded."""
         with simulated() as (dongle, handle):
             handle._reply(0xFF, rflib.SYS_CMD_PEEK, b"stale")
-            time.sleep(0.05)
+            handle._debug("sent after it")
+            wait_until(lambda: dongle.log)
             self.assertEqual(dongle.peek(rflib.PKTLEN), b"\xff")
 
     def test_unplugging_wakes_waiting_callers(self):
@@ -153,10 +154,7 @@ class TransportTests(unittest.TestCase):
             handle.script = [USBError("Overflow", errno=errno.EOVERFLOW)] * 3
             self.assertTrue(dongle.answers())
             handle.script = [USBError("Overflow", errno=errno.EOVERFLOW)] * 20
-            deadline = time.monotonic() + 2
-            while not dongle.lost and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(dongle.lost)
+            wait_until(lambda: dongle.lost)
         finally:
             dongle.close()
 
@@ -180,7 +178,7 @@ class TransportTests(unittest.TestCase):
         with simulated() as (dongle, handle):
             handle._debug("hello")
             handle._reply(rflib.APP_DEBUG, rflib.DEBUG_CMD_HEX16, b"\x34\x12")
-            time.sleep(0.05)
+            wait_until(lambda: len(dongle.log) == 2)
             self.assertEqual([text for _, text in dongle.log], ["hello", "0x1234"])
 
     def test_timeouts_from_any_backend(self):
@@ -325,20 +323,28 @@ class TransmitTests(unittest.TestCase):
             self.assertEqual(len(handle.sent[0].bits), 5000 * 8)
 
     def _slow(self, dongle):
-        """Set a rate at which 60 bytes take half a second."""
+        """Set a rate at which 250 bytes take two seconds."""
         dongle.setMdmDRate(1000)
-        dongle.makePktFLEN(60)
+        dongle.makePktFLEN(250)
         dongle.snapshot()
+
+    def _during_a_packet(self, handle, action):
+        """Call action from another thread as soon as a packet is on the air."""
+
+        def act():
+            """Wait for the packet."""
+            wait_until(lambda: handle.transmitting)
+            action()
+
+        threading.Thread(target=act).start()
 
     def test_packet_can_be_aborted(self):
         """A control request ends a packet; a command would hang the firmware."""
         with simulated() as (dongle, handle):
             self._slow(dongle)
-            threading.Timer(0.1, dongle.abort).start()
-            started = time.monotonic()
+            self._during_a_packet(handle, dongle.abort)
             with self.assertRaises(TransmissionStopped):
-                dongle.transmit(bytes(60))
-            self.assertLess(time.monotonic() - started, 0.4)
+                dongle.transmit(bytes(250))
             self.assertEqual((handle.sent, handle.hung), ([], False))
             self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
 
@@ -360,22 +366,24 @@ class TransmitTests(unittest.TestCase):
             with self._delay_commands(handle, 0.05):
                 threading.Timer(0.02, dongle.abort).start()
                 with self.assertRaises(TransmissionStopped):
-                    dongle.transmit(bytes(60))
+                    dongle.transmit(bytes(250))
             self.assertEqual((handle.sent, handle.hung), ([], False))
 
     def test_closing_during_a_packet_is_safe(self):
         """Closing first ends the packet, so the firmware keeps answering."""
-        for delay, moment in ((0, 0.1), (0.05, 0.02)):
-            with self.subTest(delay=delay):
+        for early in (False, True):
+            with self.subTest(early=early):
                 handle = SimulatedDongle([])
                 dongle = Dongle(handle)
                 self._slow(dongle)
-                with self._delay_commands(handle, delay):
-                    threading.Timer(moment, dongle.interrupt).start()
-                    started = time.monotonic()
-                    with self.assertRaises(DongleLost):
-                        dongle.transmit(bytes(60))
-                    self.assertLess(time.monotonic() - started, 0.4)
+                with self._delay_commands(handle, 0.05 if early else 0):
+                    if early:
+                        threading.Timer(0.02, dongle.interrupt).start()
+                    else:
+                        self._during_a_packet(handle, dongle.interrupt)
+                    # Which of them depends on who notices first.
+                    with self.assertRaises((DongleLost, TransmissionStopped)):
+                        dongle.transmit(bytes(250))
                     dongle.close()
                 self.assertEqual((handle.sent, handle.hung), ([], False))
                 self.assertEqual(handle.mode, rflib.RFST_SIDLE)
@@ -408,7 +416,7 @@ class TransmitTests(unittest.TestCase):
         with simulated() as (dongle, _):
             dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
             with (
-                patch("ctrfcat.settings.RadioSettings.airtime", return_value=-1.45),
+                patch("ctrfcat.settings.RadioSettings.airtime", return_value=-1.2),
                 self.assertRaises(CommandError) as caught,
             ):
                 dongle.transmit(b"test")
@@ -523,7 +531,7 @@ class SimulatorTests(unittest.TestCase):
             dongle.setMdmSyncMode(0)
             dongle.snapshot()
             dongle.transmit(capture)
-            time.sleep(0.05)
+            wait_until(lambda: dongle.log)
             self.assertIn("simulated gate: opened", [text for _, text in dongle.log])
 
 

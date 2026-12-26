@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from ctui import CommandError
-from support import AppTestCase, busy
+from support import AppTestCase, busy, eventually
 
 from ctrfcat.dongle import Dongle
 from ctrfcat.simulator import Sensor
@@ -115,41 +115,31 @@ class TransmitTests(AppTestCase):
         self.assertEqual(self.handle.sent, [])
         await self.run_command("radio xmit aa --repeat 65535 --gap 5 --confirm")
         self.assertRegex(self.app.describe_state(), r"\| Transmit: \d+")
-        while len(self.handle.sent) < 5:
-            await asyncio.sleep(0.01)
+        await eventually(lambda: len(self.handle.sent) >= 5)
         await self.run_command("radio stop")
         self.assertRegex(self.shown, r"Transmit ended: stopped \(\d+ packets")
 
     async def test_stopping_a_long_transmission(self):
         """radio stop interrupts a frame that is on the air."""
         await self.start("modem set drate 1200", "packet set flen")
-        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 255}"))
-        while not self.app.sending:
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.1)
+        sending = await self.begin_xmit(bytes(255))
         self.assertIn("transmitting", self.app.describe_state())
         self.assertEqual(await self.run_command("radio stop"), "")
-        self.assertEqual(
-            await asyncio.wait_for(sending, 2),
-            "Transmission stopped before it was complete",
-        )
+        self.assertEqual(await sending, "Transmission stopped before it was complete")
         self.assertEqual(self.handle.sent, [])
         self.assertIn("Frequency", await self.run_command("radio get freq"))
 
     async def test_a_reset_does_not_wait_for_a_long_transmission(self):
         """It ends the packet first, as every way to let go of the dongle does."""
         await self.start("modem set drate 1200", "packet set flen")
-        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 255}"))
-        await asyncio.sleep(0.1)
-        text = await asyncio.wait_for(self.run_command("dongle reset"), 1)
-        self.assertIn("RESET", text)
+        sending = await self.begin_xmit(bytes(255))
+        self.assertIn("RESET", await self.run_command("dongle reset"))
         self.assertIn("stopped before it was complete", await sending)
 
     async def test_a_packet_that_cannot_be_interrupted(self):
         """The user learns why it takes longer, and the packet ends by itself."""
         await self.start("modem set drate 1200", "packet set flen")
-        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 60}"))
-        await asyncio.sleep(0.1)
+        sending = await self.begin_xmit(bytes(255))
         with patch.object(Dongle, "ep0Poke", side_effect=CommandError("no answer")):
             await self.run_command("radio stop")
         self.assertIn("The packet cannot be interrupted: no answer", self.shown)
@@ -160,11 +150,9 @@ class TransmitTests(AppTestCase):
         """A packet that waits for another one to end is not sent after a stop."""
         await self.start("modem set drate 1200", "modem set syncmode NONE")
         await self.run_command("packet set flen")
-        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 255}"))
-        await asyncio.sleep(0.05)
+        sending = await self.begin_xmit(bytes(255))
         waiting = asyncio.create_task(self.run_command("radio xmit 02"))
         await self.run_command("radio xmit 03 --repeat 2 --gap 5")
-        await asyncio.sleep(0.05)
         self.assertEqual(await self.run_command("radio stop"), "")
         self.assertIn("stopped before it was complete", await sending)
         self.assertIn("stopped before it began", await waiting)
@@ -181,8 +169,7 @@ class TransmitTests(AppTestCase):
         await self.idle()
         self.assertEqual(self.sent_bytes(), [b"XYZABCDEFGHIJKL"] * 3)
         await self.run_command("radio testtx --data 0102 --interval 10 --confirm")
-        while len(self.handle.sent) < 5:
-            await asyncio.sleep(0.01)
+        await eventually(lambda: len(self.handle.sent) >= 5)
         await self.run_command("radio stop")
         self.assertEqual(self.sent_bytes()[-1], b"\1\2")
 
@@ -195,7 +182,7 @@ class ReceiveTests(AppTestCase):
         await self.start()
         for payload in (b"HALLO", b"\1", b"\2"):
             self.handle.inject(payload)
-        await asyncio.sleep(0.05)
+        await eventually(lambda: self.app.connection.dongle.waiting == 3)
         text = await self.run_command("radio recv")
         self.assertRegex(text, r"^RX \S+  5 bytes  48414c4c4f  \|HALLO\|\n")
         self.assertTrue(text.endswith("2 more packets waiting"))
@@ -249,10 +236,10 @@ class ReceiveTests(AppTestCase):
     async def test_dump(self):
         """Dump ends when the channel is quiet, or after enough packets."""
         await self.start()
-        await self.run_command("radio dump --timeout 100")
+        await self.run_command("radio dump --timeout 1200")
         self.handle.inject(b"\1\2")
         await self.idle()
-        self.assertIn("nothing received for 0.1 s (1 received", self.shown)
+        self.assertIn("nothing received for 1.2 s (1 received", self.shown)
         await self.run_command("radio dump --maxnum 2")
         for number in range(3):
             self.handle.inject(bytes([number]))

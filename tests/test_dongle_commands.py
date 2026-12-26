@@ -2,11 +2,10 @@
 
 import asyncio
 import re
-import time
 import unittest
 from unittest.mock import patch
 
-from support import AppTestCase
+from support import AppTestCase, eventually
 
 from ctrfcat.discovery import SIMULATOR
 from ctrfcat.simulator import SimulatedDongle
@@ -155,7 +154,7 @@ class DongleCommandTests(AppTestCase):
         await self.start()
         self.assertIn("no messages", await self.run_command("dongle log"))
         self.handle._debug("something happened")
-        await asyncio.sleep(0.05)
+        await eventually(lambda: self.app.connection.dongle.log)
         self.assertRegex(
             await self.run_command("dongle log"),
             r"^\d\d:\d\d:\d\d\.\d{3}  something happened$",
@@ -205,7 +204,7 @@ class DongleCommandTests(AppTestCase):
         )
         for number in range(3):
             self.handle.inject(bytes([number]))
-        await asyncio.sleep(0.05)
+        await eventually(lambda: self.app.connection.dongle.waiting == 3)
         text = await self.run_command("dongle recv NIC --all")
         self.assertEqual(len(text.splitlines()), 3)
 
@@ -268,14 +267,12 @@ class LostDongleTests(AppTestCase):
 
     async def test_unplugging_during_a_transmission(self):
         """The command fails with a message instead of waiting."""
-        await self.start("modem set drate 1200", "packet set flen 255")
-        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 250}"))
-        await asyncio.sleep(0.1)
-        started = time.monotonic()
+        await self.start("modem set drate 1200", "packet set flen")
+        sending = await self.begin_xmit(bytes(255))
         self.handle.unplug()
         with self.assertRaisesRegex(Exception, "dongle|USB"):
             await sending
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(self.handle.sent, [])
         await self.until("Dongle LOST")
 
     async def test_unplugging_during_a_spectrum(self):

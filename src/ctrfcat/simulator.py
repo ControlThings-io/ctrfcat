@@ -430,6 +430,11 @@ class SimulatedDongle:
             self._reply(const.APP_NIC, const.NIC_XMIT, b"\x01")
 
     @property
+    def transmitting(self) -> bool:
+        """Return whether a packet from this dongle is on the air."""
+        return self._packet is not None
+
+    @property
     def _receiving(self) -> bool:
         """Return whether the radio is listening."""
         return self.memory[BASE + 0x3B] == const.MARC_STATE_RX

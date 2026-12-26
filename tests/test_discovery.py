@@ -8,14 +8,13 @@ import errno
 import sys
 import threading
 import unittest
-from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import rflib
 import usb.core
 from ctui import CommandError, CommandValidationError
-from support import AppTestCase
+from support import PATIENCE, AppTestCase, eventually
 from usb.core import NoBackendError
 from usb_bus import UsbBus, UsbDongle
 
@@ -315,36 +314,41 @@ class UsbTests(AppTestCase):
         await self.run_command("dongle start")
 
     async def test_stopping_while_it_starts(self):
-        """A dongle that is not wanted any more is closed again."""
+        """A dongle that is not wanted any more is closed, and asked nothing else."""
         for end, error in (("stop", DongleLost), ("cancel", asyncio.CancelledError)):
             answer = threading.Event()
             slow = patch.object(
-                Dongle, "answers", lambda _, ready=answer: ready.wait(5)
+                Dongle, "answers", lambda _, ready=answer: ready.wait(PATIENCE)
             )
-            with self.subTest(end=end), slow:
+            next_question = patch.object(Dongle, "getBuildInfo")
+            with self.subTest(end=end), slow, next_question as asked:
                 starting = asyncio.create_task(self.run_command("dongle start"))
-                while not self.first.claimed:
-                    await asyncio.sleep(0.001)
+                await eventually(lambda: self.first.claimed)
                 stopping = asyncio.create_task(self.app.release())
                 if end == "cancel":
                     starting.cancel()
-                await asyncio.sleep(0.02)
+                await eventually(lambda: not self.app.connection._worker)
                 answer.set()
                 await stopping
                 with self.assertRaises(error):
                     await starting
+                asked.assert_not_called()
                 self.assertEqual((self.first.handles, self.first.claimed), (0, False))
         self.assertNotIn("LOST", self.shown)
 
     async def test_stopping_before_the_firmware_is_known(self):
         """A dongle that is already open does not have to answer first."""
-        silent = patch.object(Dongle, "getBuildInfo", lambda self: self.recv(1, 1, 5e3))
-        with silent:
+        asked = threading.Event()
+
+        def silent(dongle):
+            """Wait for an answer that does not come."""
+            asked.set()
+            return dongle.recv(rflib.APP_SYSTEM, rflib.SYS_CMD_BUILDTYPE, 60000)
+
+        with patch.object(Dongle, "getBuildInfo", silent):
             starting = asyncio.create_task(self.run_command("dongle start"))
-            while not self.first.claimed:
-                await asyncio.sleep(0.001)
-            await asyncio.sleep(0.05)
-            await asyncio.wait_for(self.app.release(), 1)
+            await eventually(asked.is_set)
+            await self.app.release()
             with self.assertRaisesRegex(DongleLost, "is being stopped"):
                 await starting
         self.assertEqual((self.first.handles, self.first.claimed), (0, False))
@@ -413,25 +417,27 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaises(CommandError),
         ):
             await self.connection.open(SIMULATOR)
-        await asyncio.sleep(0.05)
-        self.assertLessEqual(threading.active_count(), before)
+        await eventually(lambda: threading.active_count() <= before)
         await self.connection.open(SIMULATOR)
 
     async def test_waiting_for_packets_does_not_block_commands(self):
         """Settings can change while a capture waits."""
         await self.connection.open(SIMULATOR)
-        nic = rflib.APP_NIC
-        waiting = asyncio.create_task(self.connection.message(nic, 0x77, 0.5))
-        await asyncio.sleep(0.05)
-        await asyncio.wait_for(self.connection.run(lambda d: d.setChannel(3)), 0.3)
+        address = rflib.APP_NIC, rflib.NIC_RECV
+        waiting = asyncio.create_task(self.connection.message(*address, 60))
+        await asyncio.sleep(0)
+        await self.connection.run(lambda dongle: dongle.setChannel(3))
         self.assertFalse(waiting.done())
-        self.assertIsNone(await waiting)
+        self.connection.dongle._handle.inject(b"packet")
+        self.assertEqual((await waiting)[0], b"packet")
+        self.assertIsNone(await self.connection.message(*address, 0.01))
 
     async def test_unplugging_is_reported_once(self):
         """The event loop learns about a lost dongle, and commands explain it."""
         await self.connection.open(SIMULATOR)
         self.connection.dongle._handle.unplug()
-        await asyncio.sleep(0.2)
+        await eventually(lambda: self.lost)
+        await asyncio.sleep(0.05)
         self.assertEqual(len(self.lost), 1)
         self.assertFalse(self.connection.connected)
         with self.assertRaises(CommandError) as caught:

@@ -5,9 +5,12 @@ import io
 import re
 import shlex
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from ctui.completion import CommandCompleter
@@ -19,7 +22,9 @@ from ctrfcat.simulator import Gate, Sensor, SimulatedDongle
 
 # Reads end this fast, in milliseconds. Closing a dongle waits for the current one.
 READ_TIMEOUT = 5
-# Seconds that a test waits for something that should happen at once.
+# Seconds that a test waits for something that should happen at once. A busy computer
+# can stand still for longer than one expects, so tests wait for what they need to see
+# and never just for some time.
 PATIENCE = 10
 
 
@@ -33,6 +38,22 @@ def simulated(devices=(), **options):
             yield dongle, handle
         finally:
             dongle.close()
+
+
+def wait_until(condition: Callable[[], Any]) -> None:
+    """Wait for something that another thread does."""
+    deadline = time.monotonic() + PATIENCE
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("Something that a test waits for did not happen")
+        time.sleep(0.001)
+
+
+async def eventually(condition: Callable[[], Any]) -> None:
+    """Wait for something that a job or another thread does."""
+    async with asyncio.timeout(PATIENCE):
+        while not condition():
+            await asyncio.sleep(0.001)
 
 
 def typed(path: Path) -> str:
@@ -89,8 +110,10 @@ class AppTestCase(unittest.IsolatedAsyncioTestCase):
     async def close_app(self, app: RfcatApp) -> None:
         """Close an application, unless a test already has."""
         if app.backend.connection:
-            await app.on_stop()
-            await app.backend.close()
+            try:
+                await app.on_stop()
+            finally:
+                await app.backend.close()
 
     async def run_command(self, text: str, **options) -> str:
         """Run a command like the interface does, and return its result."""
@@ -129,9 +152,16 @@ class AppTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def idle(self) -> None:
         """Wait until no job runs any more."""
-        async with asyncio.timeout(PATIENCE):
-            while self.app.jobs.running:
-                await asyncio.sleep(0.01)
+        await eventually(lambda: not self.app.jobs.running)
+
+    async def begin_xmit(self, payload: bytes) -> asyncio.Task:
+        """Start a transmission, and return its command once the packet is on the air.
+
+        At 1200 baud, 255 bytes leave almost two seconds to do something meanwhile.
+        """
+        sending = asyncio.create_task(self.run_command(f"radio xmit {payload.hex()}"))
+        await eventually(lambda: self.handle.transmitting)
+        return sending
 
     async def complete(self, text: str) -> dict[str, str]:
         """Return the suggestions for unfinished input with their descriptions."""

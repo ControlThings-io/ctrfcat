@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctui import CommandError, CommandValidationError
-from support import AppTestCase, typed
+from support import AppTestCase, eventually, typed
 
 from ctrfcat.analysis import (
     ByteColumn,
@@ -485,15 +485,15 @@ class RecorderTests(AppTestCase):
         )
 
     async def test_packets_are_written_soon(self):
-        """A crash loses half a second at most."""
+        """They reach the disk while listening goes on, so a crash loses little."""
         await self.start("radio listen")
         self.handle.inject(b"\1\2")
-        await self.until("0102")
-        await asyncio.sleep(0.7)
         (path,) = Path(self.directory).glob("**/databases/*.sqlite3")
+        query = "SELECT direction, payload FROM records"
         with closing(sqlite3.connect(path)) as database:
-            rows = database.execute("SELECT direction, payload FROM records").fetchall()
-        self.assertEqual(rows, [("rx", b"\1\2")])
+            await eventually(lambda: database.execute(query).fetchall())
+            self.assertEqual(database.execute(query).fetchall(), [("rx", b"\1\2")])
+        self.assertTrue(self.app.jobs.running)
 
     async def test_failed_writes_do_not_stop_the_radio(self):
         """The user is told, and listening goes on."""

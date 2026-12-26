@@ -85,15 +85,21 @@ class Connection:
         self._worker = worker = ThreadPoolExecutor(1, thread_name_prefix="rfcat")
         self._held = held = []
 
+        def proceed() -> None:
+            """Raise if close was called since the start began."""
+            if self._worker is not worker:
+                raise DongleLost("The dongle is being stopped")
+
         def start() -> bytes:
             """Claim the dongle and return what its firmware says about itself."""
             held.append(Dongle(found.open(), safemode=safemode, on_lost=lost))
+            # An earlier close did not see this dongle, so it cannot end a wait for it.
+            proceed()
             return b"" if safemode else held[0].getBuildInfo()
 
         try:
             build = await self._submit(start)
-            if self._worker is not worker:
-                raise DongleLost("The dongle is being stopped")
+            proceed()
         except BaseException:
             if self._worker is worker:
                 await self.close()

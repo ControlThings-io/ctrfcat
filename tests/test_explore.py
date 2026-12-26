@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from ctui import CommandError, CommandValidationError
-from support import AppTestCase, busy, simulated
+from support import AppTestCase, busy, eventually, simulated
 
 from ctrfcat.bits import from_bits
 from ctrfcat.dongle import Dongle
@@ -253,8 +253,9 @@ class SpectrumTests(ExploreTestCase):
 
     async def test_the_window_returns_in_any_case(self):
         """The text comes back even if the radio cannot be restored."""
-        await self.start("radio specan --count 20")
-        await asyncio.sleep(0.2)
+        await self.start("radio specan")
+        (job,) = self.app.jobs.running
+        await eventually(lambda: job.done)
         with (
             patch.object(SpectrumJob, "_stop", side_effect=CommandError("no answer")),
             patch.object(self.app.pane, "restore") as restore,
