@@ -151,14 +151,15 @@ class DongleCommands(RadioApp):
         label = self.connection.found.label
         if safe:
             return CommandResult.append(
-                f"Dongle STARTED in safe mode: {label}. Try dongle ping --ep0, dongle "
-                "codes, and dongle reset --ep0"
+                f"Dongle STARTED in safe mode: {label}\n"
+                "Try dongle ping --ep0, dongle codes, and dongle reset --ep0"
             )
         radio = await self.connection.run(Dongle.snapshot)
         dongle = self.connection.require()
         lines = [
-            f"Dongle STARTED: {label} ({self.connection.firmware}, "
-            f"{dongle.chipstr}, {dongle.mhz} MHz crystal)",
+            f"Dongle STARTED: {label}",
+            f"Firmware: {self.connection.firmware} on a {dongle.chipstr} with "
+            f"{dongle.mhz} MHz crystal",
             f"Radio: {radio.summary}, receiving",
         ]
         saved = (await self.configs.list()).get(LAST_PROFILE)

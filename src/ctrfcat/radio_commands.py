@@ -35,7 +35,7 @@ from ctrfcat.units import (
 
 RadioSetting = setting_names("radio")
 CARRIER_WARNING = (
-    "Transmit an unmodulated carrier until radio set mode rx? This blocks other "
+    "Transmit an unmodulated carrier until radio stop? This blocks other "
     "users of the frequency."
 )
 CONFIRM_CARRIER = Argument(

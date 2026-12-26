@@ -4,6 +4,7 @@ Every packet goes into a capture of the project, also when it is not worth showi
 """
 
 import re
+import textwrap
 from collections import Counter
 from dataclasses import dataclass
 
@@ -73,16 +74,15 @@ class ReceiveJob(Job):  # pylint: disable=abstract-method
     @property
     def progress(self) -> str:
         """Return the number of packets for the status bar."""
-        return f"{self.title}: {plural(self.total, 'packet')}"
+        return f"{self.title}: {self.total} received"
 
     def summary(self) -> str:
         """Return packet counts, the time, and where the packets are."""
-        if not self.total:
-            return f"no packets in {format_seconds(self.elapsed)}"
-        parts = [plural(self.total, "packet"), format_seconds(self.elapsed)]
+        parts = [f"{self.total or 'nothing'} received"]
         if self.total > 1:
-            parts.insert(1, f"{len(self.payloads)} different")
-        if self.session:
+            parts.append(f"{len(self.payloads)} different")
+        parts.append(format_seconds(self.elapsed))
+        if self.session and self.session.count:
             parts.append(f"saved as {self.session.name}")
         return ", ".join(parts)
 
@@ -94,11 +94,11 @@ class ReceiveJob(Job):  # pylint: disable=abstract-method
             self.activity, self.name, radio, **details
         )
         self.app.recorder.job = self.session
-        lines = [f"{action}, recording as {self.session.name}. {self.ending}"]
+        lines = [action, f"Recording as {self.session.name}. {self.ending}"]
         if remark:
-            lines.append(remark)
+            lines.append(textwrap.fill(remark, self.app.pane.columns - 1))
         if notes := radio.advice():
-            lines.append(bullets(notes))
+            lines.append(bullets(notes, self.app.pane.columns))
         self.app.pane.append("\n".join([*lines, self.table.header]))
 
     async def finish(self) -> None:
@@ -123,7 +123,11 @@ class ReceiveJob(Job):  # pylint: disable=abstract-method
         radio = self.app.connection.require().settings
         self.table.encoding = self.app.encoding
         lines = [self.table.row(packet, radio.drate)]
-        lines += [self.table.indent + note for note in notes or ()]
+        for note in notes or ():
+            lines += [
+                self.table.indent + line
+                for line in textwrap.wrap(note, self.table.room)
+            ]
         self.app.pane.append("\n".join(lines))
 
 
@@ -323,6 +327,7 @@ class DiscoverJob(ReceiveJob):
             for place, word in enumerate(words):
                 self.places[word] += place
             if words:
+                words.sort(key=lambda word: word not in KNOWN_SYNC_WORDS)
                 names = " ".join(f"{word:04X}" for word in words)
                 notes.append(f"possible sync words: {names}")
             if twice:

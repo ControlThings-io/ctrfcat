@@ -5,7 +5,7 @@ from tabulate import tabulate
 
 from ctrfcat.core import RadioApp
 from ctrfcat.dongle import Dongle
-from ctrfcat.formatting import aligned, bullets, plural
+from ctrfcat.formatting import aligned, plural
 from ctrfcat.payloads import Payload, ascii_view
 from ctrfcat.registers import (
     BASE,
@@ -303,8 +303,7 @@ class MemoryCommands(RadioApp):
             return value, dongle.snapshot()
 
         value, radio = await self.operate(work)
-        text, notes = _register_text(register, value), radio.advice(before)
-        return CommandResult.append(f"{text}\n{bullets(notes)}" if notes else text)
+        return self.with_notes(_register_text(register, value), radio.advice(before))
 
 
 def _register_text(register: RegisterName, value: int) -> str:

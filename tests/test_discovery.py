@@ -169,10 +169,12 @@ class DiscoveryTests(UsbCase):
         self.assertTrue(all(item.help for item in items))
         self.attach()
         items = await discovery.complete_dongles(context)
-        self.assertEqual([item.value for item in items], ["", "sim"])
+        # Tab takes the first suggestion, so the hint that inserts nothing is last.
+        self.assertEqual([item.value for item in items], ["sim", ""])
         with patch("usb.core.find", side_effect=NoBackendError("No backend")):
             items = await discovery.complete_dongles(context)
-        self.assertIn("libusb", items[0].help)
+        self.assertEqual([item.value for item in items], ["sim", ""])
+        self.assertIn("libusb", items[1].help)
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):

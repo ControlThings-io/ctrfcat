@@ -30,13 +30,15 @@ class Quantity(float):
     """A finite number written with an optional unit suffix.
 
     Subclasses set label and example for error messages, units for the accepted
-    suffixes, and signed when negative values are meaningful. Suffixes are not
-    case-sensitive because none of these values has a useful milli prefix.
+    suffixes, and signed when negative values are meaningful. larger is the suffix
+    that is easily forgotten after a small number. Suffixes are not case-sensitive
+    because none of these values has a useful milli prefix.
     """
 
     label = "value"
     example = "10"
     units = {"": 1.0}
+    larger = ""
     signed = False
 
     def __new__(cls, value):
@@ -84,6 +86,7 @@ class Hertz(Quantity):
     label = "value"
     example = "25k, 25khz, or 25000"
     units = _HERTZ
+    larger = "k"
 
 
 class SignedHertz(Hertz):
@@ -109,6 +112,7 @@ class Baud(Quantity):
         "kbps": 1e3,
         "m": 1e6,
     }
+    larger = "k"
 
 
 class Milliseconds(Quantity):
@@ -117,6 +121,7 @@ class Milliseconds(Quantity):
     label = "time"
     example = "1000, 250ms, or 2s"
     units = {"": 1.0, "us": 1e-3, "ms": 1.0, "s": 1e3, "m": 6e4, "min": 6e4}
+    larger = "s"
 
 
 class Seconds(Quantity):
@@ -125,6 +130,7 @@ class Seconds(Quantity):
     label = "time"
     example = "30, 1.5, 500ms, or 5m"
     units = {"": 1.0, "ms": 1e-3, "s": 1.0, "m": 60.0, "min": 60.0, "h": 3600.0}
+    larger = "m"
 
 
 class Integer(int):
@@ -260,12 +266,14 @@ def format_milliseconds(value: float) -> str:
 
 
 def format_seconds(value: float) -> str:
-    """Return an elapsed time as seconds, minutes, or hours."""
+    """Return an elapsed time in seconds, minutes, or hours."""
     if value < 60:
         return f"{value:.1f} s"
     minutes, seconds = divmod(int(value), 60)
     hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
+    if hours:
+        return f"{hours}:{minutes:02}:{seconds:02} h"
+    return f"{minutes}:{seconds:02} min"
 
 
 def _trim(value: float, places: int) -> str:

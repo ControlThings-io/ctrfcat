@@ -149,21 +149,30 @@ def measured(
     """Return suggestions for a number: how it is read, then common values.
 
     kind parses the text and show formats it, so typing 433.9 answers with its
-    meaning in MHz before the command is sent. presets are (text, help) pairs or
-    a function of the application that returns them.
+    meaning in MHz before the command is sent. A small number without a unit is also
+    offered with the next larger one, because 48 is rarely meant to be 48 baud.
+    presets are (text, help) pairs or a function of the application that returns
+    them.
     """
+
+    def readings(word):
+        """Yield what the typed text means, as it is and with a larger unit."""
+        try:
+            value = kind(word)
+            yield CompletionItem(word, f"= {show(value)}")
+            suffix = getattr(kind, "larger", "")
+            if suffix and word[-1].isdigit() and 0 < value < 1000:
+                yield CompletionItem(word + suffix, f"= {show(kind(word + suffix))}")
+        except CommandValidationError:
+            pass
 
     def provide(context):
         """Return the typed value's meaning followed by the presets."""
         pairs = presets(context.app) if callable(presets) else presets
         items = [CompletionItem(text, description) for text, description in pairs]
-        word = context.word
-        if word and word not in {item.value for item in items}:
-            try:
-                items.insert(0, CompletionItem(word, f"= {show(kind(word))}"))
-            except CommandValidationError:
-                pass
-        return items
+        known = {item.value for item in items}
+        typed = readings(context.word) if context.word else ()
+        return [item for item in typed if item.value not in known] + items
 
     return Suggestions(provide)
 

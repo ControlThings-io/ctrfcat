@@ -1,9 +1,9 @@
 """Commands for the modem: modulation, data rate, filters, and synchronization."""
 
-from ctui import Argument, CommandError, CommandResult, CompletionItem, command
+from ctui import Argument, CommandError, CompletionItem, command
 
 from ctrfcat.controls import SettingControls, setting_names
-from ctrfcat.formatting import bullets, plural
+from ctrfcat.formatting import plural
 from ctrfcat.options import (
     DATA_RATES,
     DEVIATIONS,
@@ -296,4 +296,4 @@ class ModemCommands(SettingControls):
             f"{format_hertz(radio.needed_bandwidth)}. Expect losses, or reduce the "
             "data rate or the deviation"
         )
-        return CommandResult.append(f"{result.output}\n{bullets([note])}")
+        return self.with_notes(result.output, [note])

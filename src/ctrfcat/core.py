@@ -20,6 +20,7 @@ from typing import Any, get_args
 import rflib
 from ctui import (
     CommandError,
+    CommandResult,
     CompletionContext,
     CompletionItem,
     ConfirmationRequired,
@@ -29,7 +30,7 @@ from ctui import (
 
 from ctrfcat.connection import Connection
 from ctrfcat.dongle import Dongle
-from ctrfcat.formatting import Packet, aligned, clock, decoded, plural
+from ctrfcat.formatting import Packet, aligned, bullets, clock, decoded, plural
 from ctrfcat.jobs import JobRunner
 from ctrfcat.options import Encoding, RadioMode
 from ctrfcat.output import OutputPane
@@ -78,7 +79,8 @@ class RadioApp(CtuiApp):
         self.encoding = Encoding("none")
         self.recent: deque[Packet] = deque(maxlen=RECENT_PAYLOADS)
         self.sync_words: Counter[int] = Counter()
-        self.sending = False
+        self._air = asyncio.Lock()
+        self._sent_at = 0.0
         self.statusbar = self.describe_state
         self._closing = False
         self._release: asyncio.Task | None = None
@@ -161,20 +163,37 @@ class RadioApp(CtuiApp):
         if message is None:
             return []
         more = self.connection.require().recvAll(*address)
-        return [Packet(payload, moment) for payload, moment in (message, *more)]
+        packets = [Packet(payload, moment) for payload, moment in (message, *more)]
+        if packets[0].timestamp >= self._sent_at:
+            # A quick answer may be here before its request is recorded and shown.
+            async with self._air:
+                pass
+        return packets
 
-    async def transmit(self, frame: bytes, **metadata) -> Packet:
-        """Send bytes as one transmission, record it, and return it."""
-        dongle = self.connection.require()
-        dongle.stop_sending.clear()
-        packet = Packet(frame, time.time(), "tx", metadata)
-        self.sending = True
-        try:
+    @property
+    def sending(self) -> bool:
+        """Return whether a transmission is in progress."""
+        return self._air.locked()
+
+    async def transmit(self, frame: bytes, **metadata) -> tuple[Packet, bool]:
+        """Send bytes as one transmission, and record it.
+
+        Return the packet, and whether a listening job has already shown it.
+        """
+        async with self._air:
+            dongle = self.connection.require()
+            dongle.stop_sending.clear()
+            packet = Packet(frame, time.time(), "tx", metadata)
+            self._sent_at = packet.timestamp
             await self.connection.run(Dongle.transmit, frame)
-        finally:
-            self.sending = False
-        await self.record(packet)
-        return packet
+            await self.record(packet)
+            return packet, self.jobs.show_sent(packet)
+
+    def with_notes(self, text: str, notes: list[str]) -> CommandResult:
+        """Return a result followed by what the user should know about it."""
+        if notes:
+            text += "\n" + bullets(notes, self.pane.columns)
+        return CommandResult.append(text)
 
     async def record(self, packet: Packet) -> None:
         """Save a packet in the project and offer its payload for completion."""

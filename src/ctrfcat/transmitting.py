@@ -69,7 +69,7 @@ def plan(
         )
     again = data[offset:]
     if repeat == ENDLESS:
-        return Plan(data, again, None, gap or 0, "separate packets, until radio stop")
+        return Plan(data, again, None, gap or 0, "separate packets, again and again")
     if gap is None and not radio.variable:
         size = len(data) + len(again) * repeat
         if size > limit:
@@ -129,7 +129,7 @@ class TransmitJob(Job):
                 due = self.elapsed
             if self.expired():
                 return
-            self.app.jobs.show_sent(await self.app.transmit(frame))
+            await self.app.transmit(frame)
             self.done += 1
             self.app.pane.refresh()
         self.reason = "everything sent"

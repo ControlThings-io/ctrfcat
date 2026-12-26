@@ -31,6 +31,7 @@ from ctrfcat.formatting import (
     Packet,
     PacketTable,
     aligned,
+    bullets,
     date_and_time,
     decoded,
     plural,
@@ -330,15 +331,17 @@ class CaptureCommands(RadioApp):
         if tune:
             radio = await self._tune(capture)
         elif capture.radio and capture.radio.summary != radio.summary:
-            self.pane.append(
-                f"Note: {name} was received on {capture.radio.summary}, but the radio "
-                f"is set to {radio.summary}. --tune loads the capture's settings"
+            note = (
+                f"{name} was received on {capture.radio.summary}, but the radio is "
+                f"set to {radio.summary}. --tune loads the capture's settings"
             )
+            self.pane.append(bullets([note], self.pane.columns))
         delays = _delays(chosen, None if gap is None else gap / 1000)
-        rounds = "until radio stop" if endless else f"{plural(repeat + 1, 'time')}"
-        what = f"{plural(len(chosen), 'packet')} of {name} {rounds}"
+        what = f"{plural(len(chosen), 'packet')} of {name}"
         if len(chosen) > 1:
-            what += f", {format_seconds(sum(delays[1:]))} each time"
+            what += f" in {format_seconds(sum(delays[1:]))}"
+        if repeat:
+            what += ", again and again" if endless else f", {repeat + 1} times"
 
         def schedule():
             """Yield every packet with its delay, round after round."""

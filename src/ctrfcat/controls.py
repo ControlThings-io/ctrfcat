@@ -11,7 +11,7 @@ from ctrfcat.formatting import aligned, bullets
 from ctrfcat.options import RadioMode
 from ctrfcat.settings import SETTINGS, RadioSettings, Setting
 from ctrfcat.suggestions import Choice, Option, matching
-from ctrfcat.units import Quantity, format_baud, format_frequency, format_hertz
+from ctrfcat.units import Quantity, format_baud, format_hertz
 
 # Values that get and status show although no radio register holds them.
 EXTRAS = {
@@ -65,14 +65,13 @@ def setting_names(component: str) -> type[Choice]:
 
 
 def _rounding(setting: Setting, value: Any, radio: RadioSettings) -> str:
-    """Return a remark when the radio could only come close to a requested value."""
+    """Return a remark when the radio only came close to a requested value."""
     if not isinstance(value, Quantity):
         return ""
-    show = {"freq": format_frequency, "drate": format_baud}.get(
-        setting.name, format_hertz
-    )
-    if show(value) == show(setting.read(radio)):
+    # Receivers do not notice smaller differences.
+    if abs(setting.read(radio) - value) <= abs(value) / 100:
         return ""
+    show = format_baud if setting.name == "drate" else format_hertz
     return f"  (nearest step to {show(value)})"
 
 
@@ -101,11 +100,6 @@ class SettingControls(RadioApp):
         text = f"{setting.label}: {setting.show(after)}"
         text += _rounding(setting, value, after)
         return self.with_notes(text, after.advice(before, name))
-
-    @staticmethod
-    def with_notes(text: str, notes: list[str]) -> CommandResult:
-        """Return a result followed by what the user should know about it."""
-        return CommandResult.append(f"{text}\n{bullets(notes)}" if notes else text)
 
     async def extras(self, component: str) -> dict[str, str]:
         """Return the values of a component that are not radio registers."""

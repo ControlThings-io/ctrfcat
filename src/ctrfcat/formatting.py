@@ -20,6 +20,8 @@ from ctrfcat.payloads import bit_text, hex_lines
 from ctrfcat.units import format_megahertz, format_milliseconds, format_seconds
 
 DEFAULT_COLUMNS = 160
+# Longer lines are hard to read, however wide the window is.
+NOTE_COLUMNS = 88
 HEX_WIDTHS = (32, 24, 16, 12, 8)
 BIT_WIDTHS = (8, 6, 4, 2)
 PACKET_COLUMNS = "   #  Time (UTC)       +ms  Dir  Len"
@@ -64,10 +66,12 @@ def aligned(rows: Iterable[tuple[str, str]], indent: str = "") -> str:
     )
 
 
-def bullets(notes: Iterable[str], label: str = "Note") -> str:
-    """Return notes as wrapped paragraphs that start with a label."""
+def bullets(notes: Iterable[str], columns: int = NOTE_COLUMNS) -> str:
+    """Return notes as paragraphs that fit into a window with this many columns."""
+    # One column belongs to the scrollbar.
+    width = min(columns - 1, NOTE_COLUMNS)
     return "\n".join(
-        textwrap.fill(f"{label}: {note}", 88, subsequent_indent=" " * (len(label) + 2))
+        textwrap.fill(f"Note: {note}", width, subsequent_indent=" " * 6)
         for note in notes
     )
 

@@ -135,12 +135,11 @@ class TrafficCommands(RadioApp):
         if plans.count is None and not await self.approve(ENDLESS_WARNING, confirm):
             return CommandResult.rejected()
         if plans.count == 1:
-            packet = await self.transmit(plans.first)
-            if self.jobs.show_sent(packet):
-                return CommandResult.success()
+            packet, shown = await self.transmit(plans.first)
             airtime = radio.airtime(len(packet.payload))
-            line = packet_line(packet, self.encoding, airtime)
-            return CommandResult.append(line + (plans.note and f"\n  {plans.note}"))
+            lines = [] if shown else [packet_line(packet, self.encoding, airtime)]
+            lines += [f"  {plans.note}"] if plans.note else []
+            return CommandResult.append("\n".join(lines))
         what = f"{plural(len(data), 'byte')} in {plans.note}"
         job = TransmitJob(self, plans.schedule(), what, count=plans.count)
         return await self.jobs.start(job)

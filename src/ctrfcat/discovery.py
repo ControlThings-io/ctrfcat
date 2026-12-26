@@ -221,11 +221,12 @@ async def complete_dongles(context) -> list[CompletionItem]:
     """Suggest each connected dongle by index and serial number, then sim."""
     usb_id = context.arguments.get("usb_id")
     active = context.app.connection.found if context.app else None
+    simulated = CompletionItem(SIMULATED, SIMULATOR.details)
     try:
         dongles = await asyncio.to_thread(find_dongles, usb_id, active)
     except CommandError as error:
-        hint = CompletionItem("", str(error), "<no USB access>")
-        return [hint, CompletionItem(SIMULATED, SIMULATOR.details)]
+        # The hint inserts nothing, so Tab would stay on it if it came first.
+        return [simulated, CompletionItem("", str(error), "<no USB access>")]
     items = [CompletionItem(item.target, item.details) for item in dongles]
     if len(dongles) > 1:
         items += [
@@ -235,9 +236,10 @@ async def complete_dongles(context) -> list[CompletionItem]:
             for item in dongles
             if item.serial and not item.problem
         ]
+    items.append(simulated)
     if not dongles:
         items.append(CompletionItem("", "No dongle is connected", "<none found>"))
-    return items + [CompletionItem(SIMULATED, SIMULATOR.details)]
+    return items
 
 
 def describe_dongles(dongles: list[Found]) -> str:

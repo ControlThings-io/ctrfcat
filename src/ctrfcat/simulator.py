@@ -40,6 +40,8 @@ MARC_BY_STROBE = {
 }
 HOP_TIMER = 0x10
 SWEEPING = 0x41
+# Seconds from the end of a request to the start of its answer.
+TURNAROUND = 0.01
 GATE_CODE = 0x5C9A31
 SENSOR_ID = b"\x21\x07"
 
@@ -264,6 +266,7 @@ class SimulatedDongle:
         self._input = bytearray()
         self._output: deque[bytes] = deque()
         self._on_air: list[tuple[Signal, float]] = []
+        self._answers: list[tuple[float, Signal]] = []
         now = time.monotonic()
         self._due = [now + 0.3 + index for index in range(len(self.devices))]
         self._next_noise = self._next_sweep = 0.0
@@ -518,7 +521,8 @@ class SimulatedDongle:
             if message:
                 self._debug(message)
             for answer in answers:
-                self._hear(answer)
+                due = time.monotonic() + TURNAROUND + answer.seconds
+                self._answers.append((due, answer))
 
     def _transmit_long(self, cmd: int, data: bytes) -> bytes | None:
         """Collect the pieces of a long frame and send it when it ends."""
@@ -632,6 +636,9 @@ class SimulatedDongle:
         if self._late and now >= self._late[0]:
             self._reply(const.APP_NIC, const.NIC_LONG_XMIT_MORE, self._late[1])
             self._late = None
+        for answer in [item for item in self._answers if now >= item[0]]:
+            self._answers.remove(answer)
+            self._hear(answer[1])
         for index, device in enumerate(self.devices):
             if now >= self._due[index]:
                 self._due[index] = now + device.period * self.noise.uniform(0.8, 1.2)

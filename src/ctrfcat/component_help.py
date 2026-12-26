@@ -126,14 +126,14 @@ Payloads are hex, text:HELLO, or bits:10110. Tab offers recent packets.
 Use help bits for the full generated command reference.""",
 }
 GROUPS = {
-    "radio set": "Change a radio setting",
-    "radio config": "Save, compare, and load complete radio settings",
-    "modem set": "Change a modem setting",
-    "packet set": "Change a packet setting",
-    "aes set": "Set the AES mode, key, or IV",
-    "hop set": "Change the hop list, timing, or state",
-    "radio adjust": "Correct a setting by what the radio measured",
-    "modem calculate": "Let RfCat choose a setting that fits the others",
+    "radio set": "Change a radio setting.",
+    "radio config": "Save, compare, and load complete radio settings.",
+    "modem set": "Change a modem setting.",
+    "packet set": "Change a packet setting.",
+    "aes set": "Set the AES mode, key, or IV.",
+    "hop set": "Change the hop list, timing, or state.",
+    "radio adjust": "Correct a setting by what the radio measured.",
+    "modem calculate": "Let RfCat choose a setting that fits the others.",
 }
 
 
