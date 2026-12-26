@@ -247,8 +247,9 @@ class CorrectionTests(unittest.TestCase):
     def test_the_offset_is_measured_during_a_packet(self):
         """What the receiver estimates before and after it is noise."""
         with simulated() as (dongle, handle):
-            dongle.setMdmDRate(4800)
-            signal = transmitted(dongle.snapshot(), bytes(20))
+            # Slow, so that a computer that stands still for a moment misses nothing.
+            dongle.setMdmDRate(1200)
+            signal = transmitted(dongle.snapshot(), bytes(60))
             meter = OffsetMeter(dongle)
             handle.inject(b"noise")
             self.assertIsNone(meter.measure(dongle, 0.1))

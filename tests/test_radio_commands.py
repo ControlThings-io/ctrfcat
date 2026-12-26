@@ -180,8 +180,10 @@ class SettingCommandTests(AppTestCase):
         signal = transmitted(self.handle.radio, b"HALLO")
         await self.run_command("radio listen")
         adjusting = asyncio.create_task(self.run_command("radio adjust fsoffset"))
-        await asyncio.sleep(0.05)
-        self.handle.air(replace(signal, freq=signal.freq + 6e3))
+        # On a slow computer, a packet can be over before anything is measured.
+        while not adjusting.done():
+            await asyncio.sleep(0.1)
+            self.handle.air(replace(signal, freq=signal.freq + 6e3))
         self.assertRegex(await adjusting, r"^Frequency offset: 5\.859 kHz")
         await self.until("HALLO")
         await self.run_all("radio stop", "radio set mode idle")
