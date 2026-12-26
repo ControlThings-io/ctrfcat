@@ -128,6 +128,9 @@ class Job:
 
     async def _wind_up(self) -> None:
         """Undo the job's changes, even while it is being canceled."""
+        if not self.error and not self.app.connection.connected:
+            # The loss may have stopped the job before the job itself noticed.
+            self._fail(CommandError("The dongle was lost"), "")
         try:
             await asyncio.shield(self.finish())
         except CommandError as error:

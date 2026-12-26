@@ -135,10 +135,13 @@ class AppTestCase(unittest.IsolatedAsyncioTestCase):
         }
 
     async def cli(self, *commands: str) -> tuple[int, str, str]:
-        """Run commands like ctrfcat -c, and return status, output, and errors."""
+        """Run commands like ctrfcat -c, and return status, output, and errors.
+
+        app becomes the application that runs them.
+        """
         stdout, stderr = io.StringIO(), io.StringIO()
         arguments = [part for text in commands for part in ("-c", text)]
         await self.close_app(self.app)
-        app = RfcatApp(data_dir=self.directory)
-        status = await app.run_cli(arguments, stdout=stdout, stderr=stderr)
+        self.app = RfcatApp(data_dir=self.directory)
+        status = await self.app.run_cli(arguments, stdout=stdout, stderr=stderr)
         return status, stdout.getvalue(), stderr.getvalue()
