@@ -6,6 +6,7 @@ from ctui import Argument, CommandError, CommandResult, CompletionItem, command
 from ctrfcat.controls import SettingControls, setting_names
 from ctrfcat.dongle import Dongle
 from ctrfcat.formatting import plural
+from ctrfcat.jobs import STOP_KEY
 from ctrfcat.options import (
     FREQUENCIES,
     AgcTarget,
@@ -246,7 +247,10 @@ class RadioCommands(SettingControls):
         names = {"rx": "setModeRX", "tx": "setModeTX", "idle": "setModeIDLE"}
         await self.operate(getattr(Dongle, names[mode]))
         self.pane.refresh()
-        return CommandResult.append(f"Radio mode: {mode}  ({mode.option.help})")
+        text = f"Radio mode: {mode}  ({mode.option.help})"
+        if mode == "tx":
+            text += f"\nradio stop or {STOP_KEY.upper()} ends it."
+        return CommandResult.append(text)
 
     @command(
         name="radio strobe",
@@ -363,7 +367,6 @@ class RadioCommands(SettingControls):
             return dongle.snapshot()
 
         radio = await self.operate(work)
-        return CommandResult.append(
-            f"Preset {name}: {radio.summary}  ({name.option.help})"
-            + self.new_advice(None, radio)
+        return self.with_notes(
+            f"Preset {name}: {radio.summary}  ({name.option.help})", radio.advice()
         )

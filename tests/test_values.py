@@ -225,12 +225,19 @@ class ConstantTests(unittest.TestCase):
 
     def test_usb_commands_match_rflib(self):
         """Command names in the raw USB suggestions exist with that number."""
-        for commands in options.USB_COMMANDS.values():
-            for number, text in commands.items():
-                name = text.partition(":")[0]
-                if name.isupper() and hasattr(rflib, name):
-                    with self.subTest(command=name):
-                        self.assertEqual(getattr(rflib, name), number)
+        for app, commands in options.USB_COMMANDS.items():
+            for number, (name, use) in commands.items():
+                with self.subTest(command=name):
+                    self.assertTrue(use)
+                    command = options.UsbCommand(name.lower())
+                    self.assertEqual((command, command.app), (number, app))
+                    # rflib defines no constants for some commands it does not use.
+                    self.assertEqual(getattr(rflib, name, number), number)
+        self.assertEqual(options.UsbCommand("0x82"), rflib.SYS_CMD_PING)
+        self.assertIsNone(options.UsbCommand("130").app)
+        for text in ("256", "-1", "PING", ""):
+            with self.subTest(text=text), self.assertRaises(CommandValidationError):
+                options.UsbCommand(text)
 
     def test_registers_match_rflib(self):
         """Names and addresses agree with rflib's register constants."""

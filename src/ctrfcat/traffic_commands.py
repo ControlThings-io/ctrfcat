@@ -316,15 +316,17 @@ class TrafficCommands(RadioApp):
 
     @command(name="radio stop")
     async def radio_stop(self):
-        """End what is running: a job, or a transmission in progress."""
+        """End a running job, a transmission in progress, or a continuous carrier."""
         sending = self.sending
-        jobs = await self.jobs.stop()
-        if jobs:
+        if await self.jobs.stop():
             return CommandResult.success()
-        if not sending:
-            return CommandResult.append("Nothing is running")
-        await asyncio.to_thread(self.connection.require().abort)
-        return CommandResult.append("Transmission stopped")
+        if sending:
+            await asyncio.to_thread(self.connection.require().abort)
+            return CommandResult.append("Transmission stopped")
+        if self.connection.connected and await self.operate(Dongle.end_carrier):
+            self.pane.refresh()
+            return CommandResult.append("Carrier stopped; the radio receives again")
+        return CommandResult.append("Nothing is running")
 
 
 def _set_blocksize(dongle: Dongle, size: int) -> None:

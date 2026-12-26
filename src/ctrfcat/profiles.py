@@ -11,8 +11,8 @@ from typing import Any
 from ctui import CommandError
 
 from ctrfcat.options import Encoding
-from ctrfcat.registers import REGISTERS
-from ctrfcat.settings import SETTINGS, RadioSettings
+from ctrfcat.registers import BASE, REGISTERS, SIZE, WRITABLE_SIZE
+from ctrfcat.settings import RANGED, SETTINGS, RadioSettings, check_range
 from ctrfcat.units import format_baud, format_frequency, format_hertz
 
 LAST_PROFILE = "last"
@@ -21,6 +21,22 @@ _FORMATS = {
     "drate": format_baud,
     "power": "{:#04x}".format,
     "addr": "{:#04x}".format,
+}
+# The bits that named settings account for. A comparison shows raw registers only
+# where others differ, and all registers that are not listed here.
+_NAMED_BITS = {
+    **dict.fromkeys(("SYNC1", "SYNC0", "PKTLEN", "ADDR", "CHANNR", "FSCTRL0"), 0xFF),
+    **dict.fromkeys(("FREQ2", "FREQ1", "FREQ0", "MDMCFG4", "MDMCFG3"), 0xFF),
+    **dict.fromkeys(("MDMCFG2", "MDMCFG0"), 0xFF),
+    "PKTCTRL1": 0xE7,
+    "PKTCTRL0": 0x47,
+    "FSCTRL1": 0x1F,
+    "MDMCFG1": 0xF3,
+    "DEVIATN": 0x77,
+    "MCSM1": 0x30,
+    "BSCFG": 0x03,
+    "AGCCTRL2": 0x07,
+    "AGCCTRL1": 0x3F,
 }
 
 
@@ -101,7 +117,12 @@ def value_text(name: str, value: Any) -> str:
     """Return a saved value the way commands show it."""
     if isinstance(value, bool):
         return "on" if value else "off"
+    if name == "numpreamble":
+        return f"{value} bytes"
     if isinstance(value, dict):
+        if set(value) == {"mode", "bytes"}:
+            limit = "up to " if value["mode"] == "variable" else ""
+            return f"{value['mode']}, {limit}{value['bytes']} bytes"
         return ", ".join(f"{key} {item}" for key, item in value.items())
     if name in _FORMATS and isinstance(value, int | float):
         return _FORMATS[name](value)
@@ -125,8 +146,9 @@ def profile_rows(profile: dict[str, Any]) -> list[tuple[str, str]]:
 def compare_profiles(first: dict[str, Any], second: dict[str, Any]) -> list[list[str]]:
     """Return name, first, and second value for all settings that differ.
 
-    Raw registers follow the named settings when both profiles have them for the
-    same crystal. Settings that only one profile has are left out.
+    Raw registers follow when both profiles have them for the same crystal and
+    differ in something that no named setting explains. Settings that only one
+    profile has are left out.
     """
     before, after = dict(profile_rows(first)), dict(profile_rows(second))
     rows = [
@@ -134,29 +156,37 @@ def compare_profiles(first: dict[str, Any], second: dict[str, Any]) -> list[list
         for label, text in before.items()
         if after.get(label, text) != text
     ]
-    if first.get("mhz") == second.get("mhz"):
-        pairs = zip(_registers(first), _registers(second))
-        rows += [
-            [register.name, f"{one:#04x}", f"{two:#04x}"]
-            for register, (one, two) in zip(REGISTERS, pairs)
-            if one != two
-        ]
+    one, two = _registers(first), _registers(second)
+    if first.get("mhz") != second.get("mhz") or not one or not two:
+        return rows
+    for register in REGISTERS:
+        offset = register.address - BASE
+        if offset >= min(len(one), len(two), WRITABLE_SIZE):
+            continue
+        if (one[offset] ^ two[offset]) & ~_NAMED_BITS.get(register.name, 0):
+            rows.append([register.name, f"{one[offset]:#04x}", f"{two[offset]:#04x}"])
     return rows
 
 
 def _registers(profile: dict[str, Any]) -> bytes:
     """Return a profile's raw registers, or nothing when it has none."""
     try:
-        return bytes.fromhex(profile.get("registers", ""))
+        registers = bytes.fromhex(profile.get("registers", ""))
     except (TypeError, ValueError) as error:
         raise CommandError("The registers of this config are not valid hex") from error
+    if len(registers) not in (0, WRITABLE_SIZE, SIZE):
+        raise CommandError(
+            f"The registers of this config must be {WRITABLE_SIZE} bytes, not "
+            f"{len(registers)}"
+        )
+    return registers
 
 
-def check_profile(profile: Any) -> dict[str, Any]:
+def check_profile(profile: Any, mhz: int) -> dict[str, Any]:
     """Return a profile's settings as the values that apply functions expect.
 
     Checking everything first keeps a mistake in an edited profile from leaving the
-    radio half configured.
+    radio half configured. mhz is the crystal of the dongle it is meant for.
     """
     if not isinstance(profile, dict):
         raise CommandError("This config does not hold radio settings")
@@ -173,6 +203,9 @@ def check_profile(profile: Any) -> dict[str, Any]:
             raise CommandError(
                 f"This config has no valid {setting.label.lower()}: {profile[name]!r}"
             ) from error
+        if name in RANGED:
+            check_range(name, values[name], mhz)
+    Encoding(profile.get("endec", "none"))
     if not values and not _registers(profile):
         raise CommandError("This config does not hold radio settings")
     return values
@@ -184,7 +217,7 @@ def load_profile(dongle: Any, profile: dict[str, Any]) -> RadioSettings:
     Registers only fit the crystal they were calculated for. Named settings are then
     written where the registers did not already provide them.
     """
-    values = check_profile(profile)
+    values = check_profile(profile, dongle.mhz)
     registers = _registers(profile)
     if registers and profile.get("mhz") == dongle.mhz:
         dongle.restore(RadioSettings(registers, dongle.mhz))

@@ -8,7 +8,7 @@ config command. Tests compare the decoding with rflib's getters.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from ctui import CommandError
 
@@ -55,6 +55,16 @@ DRATE_LIMITS = {
     0x30: (1200, 250e3),
     0x70: (26e3, 500e3),
 }
+
+
+class Note(NamedTuple):
+    """Settings that do not work together, or not well.
+
+    about names the settings that can solve it, and tells one problem from others.
+    """
+
+    about: tuple[str, ...]
+    text: str
 
 
 def signed(byte: int) -> int:
@@ -224,9 +234,9 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
         FSK uses Carson's rule. Other modulations are taken as one symbol rate
         wide, which is what rflib assumes when it calculates a filter.
         """
-        if self.modulation in (0x00, 0x10, 0x40):
-            return 2 * self.deviatn + self.drate
-        return self.drate
+        if options.Modulation.named(self.modulation) in ("ASK_OOK", "MSK"):
+            return self.drate
+        return 2 * self.deviatn + self.drate
 
     @property
     def needed_bandwidth(self) -> float:
@@ -251,47 +261,70 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
         known = len(self.registers) == SIZE
         return BANDS.get(self["PARTNUM"] >> 4, ()) if known else ()
 
-    def advice(self) -> list[str]:
-        """Return combinations that will not work, or not well, and why."""
+    def advice(
+        self, before: "RadioSettings | None" = None, changed: str = ""
+    ) -> list[str]:
+        """Return combinations that will not work, or not well, and why.
+
+        With earlier settings in before, leave out what was wrong already, unless it
+        is about the setting that was changed since.
+        """
+        known = {note.about for note in before.notes()} if before else ()
+        return [
+            note.text
+            for note in self.notes()
+            if note.about not in known or changed in note.about
+        ]
+
+    def notes(self) -> list[Note]:
+        """Return every combination that will not work, or not well."""
         notes = []
         name = options.Modulation.named(self.modulation)
         bands = self.bands
         if bands and not any(low <= self.carrier <= high for low, high in bands):
-            notes.append(
+            text = (
                 f"{format_frequency(self.carrier)} is outside the ranges TI specifies "
                 f"({band_text(bands)}); reception and output may be poor or absent"
             )
+            notes.append(Note(("freq",), text))
         low, high = DRATE_LIMITS.get(self.modulation, (0, 1e9))
         # Rounding puts a requested 500 kBd slightly above the limit.
         if not low * 0.99 <= self.drate <= high * 1.01:
-            notes.append(
+            text = (
                 f"{name} is specified from {format_baud(low)} to {format_baud(high)}, "
                 f"not {format_baud(self.drate)}"
             )
+            notes.append(Note(("drate", "modulation"), text))
         manchester = self.bits("MDMCFG2", "MANCHESTER_EN")
         if manchester and name in ("MSK", "4FSK"):
-            notes.append(f"Manchester encoding does not work with {name}")
+            text = f"Manchester encoding does not work with {name}"
+            notes.append(Note(("manchester", "modulation"), text))
         if self.bits("MDMCFG1", "FEC_EN"):
             if self.variable:
-                notes.append("FEC only works with fixed-length packets")
+                text = "FEC only works with fixed-length packets"
+                notes.append(Note(("fec", "len"), text))
             if manchester:
-                notes.append("FEC does not work together with Manchester encoding")
+                text = "FEC does not work together with Manchester encoding"
+                notes.append(Note(("fec", "manchester"), text))
         if self.bits("MDMCFG2", "DEM_DCFILT_OFF") and self.drate > 100e3:
-            notes.append("The DC filter should be on above 100 kBd")
+            text = "The DC filter should be on above 100 kBd"
+            notes.append(Note(("dcfilter", "drate"), text))
         if self.signal_bandwidth > self.chanbw:
-            notes.append(
+            text = (
                 f"The signal is about {format_hertz(self.signal_bandwidth)} wide, but "
                 f"the receive filter passes {format_hertz(self.chanbw)}; use modem "
                 "calculate chanbw"
             )
+            notes.append(Note(("chanbw", "deviatn", "drate", "modulation"), text))
         if name == "ASK_OOK" and (
             self.bits("FREND0", "PA_POWER") == 0
             or self["PA_TABLE0"] == self["PA_TABLE1"]
         ):
-            notes.append(
+            text = (
                 "Both ASK levels have equal power, so transmissions would carry no "
                 "data; use radio set power"
             )
+            notes.append(Note(("power", "modulation"), text))
         return notes
 
 
@@ -306,6 +339,9 @@ def _range(name: str, mhz: int) -> tuple[float, float]:
         "fsif": (0, clock * 0x1F * 2**-10),
         "fsoffset": (-clock * 128 * 2**-14, clock * 127 * 2**-14),
     }[name]
+
+
+RANGED = ("drate", "deviatn", "chanbw", "chanspc", "fsif", "fsoffset")
 
 
 def check_range(name: str, value: float, mhz: int) -> float:
@@ -364,6 +400,16 @@ def _show_carrier(radio: RadioSettings) -> str:
     if radio["CHANNR"] or radio["FSCTRL0"]:
         text += f"  ({format_frequency(radio.carrier)} on air)"
     return text
+
+
+def _show_deviation(radio: RadioSettings) -> str:
+    """Return the deviation, and what it is worth with the current modulation."""
+    remarks = {
+        "ASK_OOK": "  (not used with ASK_OOK)",
+        "MSK": "  (only shapes the phase changes with MSK)",
+    }
+    name = options.Modulation.named(radio.modulation)
+    return format_hertz(radio.deviatn) + remarks.get(name, "")
 
 
 def _show_cca(radio: RadioSettings) -> str:
@@ -567,7 +613,7 @@ SETTINGS = {
             "Deviation",
             "Distance of each FSK tone from the carrier",
             lambda radio: radio.deviatn,
-            lambda radio: format_hertz(radio.deviatn),
+            _show_deviation,
             Hertz,
             lambda dongle, value: dongle.setMdmDeviatn(
                 check_range("deviatn", value, dongle.mhz), dongle.mhz

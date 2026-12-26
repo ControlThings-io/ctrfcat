@@ -1,10 +1,9 @@
 """Commands for the modem: modulation, data rate, filters, and synchronization."""
 
-from ctui import Argument, CommandError, CompletionItem, command
+from ctui import Argument, CommandError, CommandResult, CompletionItem, command
 
 from ctrfcat.controls import SettingControls, setting_names
-from ctrfcat.dongle import Dongle
-from ctrfcat.formatting import plural
+from ctrfcat.formatting import bullets, plural
 from ctrfcat.options import (
     DATA_RATES,
     DEVIATIONS,
@@ -15,7 +14,6 @@ from ctrfcat.options import (
     Preamble,
     SyncMode,
 )
-from ctrfcat.settings import SETTINGS
 from ctrfcat.suggestions import Suggestions, measured, switch
 from ctrfcat.units import (
     Baud,
@@ -37,9 +35,9 @@ class SpacingExponent(Integer):
     minimum, maximum = 0, 3
 
 
-def _suggest_filters(context) -> list[tuple[str, str]]:
+def _suggest_filters(app) -> list[tuple[str, str]]:
     """Return the filter widths that this dongle's chip offers."""
-    dongle = context.connection.dongle
+    dongle = app.connection.dongle
     clock = (dongle.mhz if dongle else 24) * 1e6
     radio = dongle.settings if dongle else None
     widths = sorted(
@@ -290,11 +288,12 @@ class ModemCommands(SettingControls):
         result = await self.change(
             "chanbw", None, lambda dongle, _: dongle.calculatePktChanBW(dongle.mhz)
         )
-        radio = await self.operate(Dongle.snapshot)
-        if radio.needed_bandwidth > radio.chanbw:
-            raise CommandError(
-                f"{SETTINGS['chanbw'].label} set to its maximum, but the signal needs "
-                f"{format_hertz(radio.needed_bandwidth)}. Reduce the data rate or the "
-                "deviation"
-            )
-        return result
+        radio = self.connection.require().settings
+        if radio.needed_bandwidth <= radio.chanbw:
+            return result
+        note = (
+            f"This is the widest filter, but the signal should have "
+            f"{format_hertz(radio.needed_bandwidth)}. Expect losses, or reduce the "
+            "data rate or the deviation"
+        )
+        return CommandResult.append(f"{result.output}\n{bullets([note])}")

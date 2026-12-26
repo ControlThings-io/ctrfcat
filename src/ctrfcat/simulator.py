@@ -199,9 +199,9 @@ class Gate:
 class Sensor:
     """A two-way GFSK temperature sensor with an ordinary CC11xx packet format.
 
-    It reports every few seconds: ID, message type, counter, and temperature. A
-    request made of A5, its ID, and 01 is answered with its serial number. There is
-    no authentication.
+    It reports every few seconds: ID, message type, counter, temperature, and the sum
+    of all these bytes. A request made of A5, its ID, and 01 is answered with its
+    serial number. There is no authentication.
     """
 
     freq, drate = 915e6, 38400.0
@@ -226,8 +226,8 @@ class Sensor:
         """Return the next temperature report."""
         self.count = self.count + 1 & 0xFFFF
         temperature = 2150 + int(now) % 40
-        report = struct.pack(">BHh", 0x10, self.count, temperature)
-        return [self._signal(SENSOR_ID + report)]
+        report = SENSOR_ID + struct.pack(">BHh", 0x10, self.count, temperature)
+        return [self._signal(report + bytes([sum(report) & 0xFF]))]
 
     def hears(self, signal: Signal) -> tuple[str, list[Signal]]:
         """Answer a correctly framed request."""

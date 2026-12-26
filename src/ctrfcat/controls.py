@@ -99,16 +99,13 @@ class SettingControls(RadioApp):
 
         after = await self.operate(work)
         text = f"{setting.label}: {setting.show(after)}"
-        return CommandResult.append(
-            text + _rounding(setting, value, after) + self.new_advice(before, after)
-        )
+        text += _rounding(setting, value, after)
+        return self.with_notes(text, after.advice(before, name))
 
     @staticmethod
-    def new_advice(before: RadioSettings | None, after: RadioSettings) -> str:
-        """Return problems that were not there before, each on its own line."""
-        known = before.advice() if before else []
-        notes = [note for note in after.advice() if note not in known]
-        return "\n" + bullets(notes) if notes else ""
+    def with_notes(text: str, notes: list[str]) -> CommandResult:
+        """Return a result followed by what the user should know about it."""
+        return CommandResult.append(f"{text}\n{bullets(notes)}" if notes else text)
 
     async def extras(self, component: str) -> dict[str, str]:
         """Return the values of a component that are not radio registers."""

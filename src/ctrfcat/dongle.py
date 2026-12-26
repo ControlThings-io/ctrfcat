@@ -574,6 +574,16 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
             )
         super().setModeTX()
 
+    def end_carrier(self) -> bool:
+        """Receive again if the radio transmits continuously; return whether it did."""
+        if (
+            self._rfmode != rflib.RFST_STX
+            and self.snapshot()["MARCSTATE"] & 0x1F != rflib.MARC_STATE_TX
+        ):
+            return False
+        self.setModeRX()
+        return True
+
     def _logged(self, since: float, words: str) -> bool:
         """Return whether the firmware logged a message with these words."""
         return any(at >= since and words in text for at, text in list(self.log))

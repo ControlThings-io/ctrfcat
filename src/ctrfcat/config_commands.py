@@ -13,6 +13,7 @@ from ctrfcat.payloads import Payload
 from ctrfcat.profiles import (
     LAST_PROFILE,
     TEMPLATES,
+    check_profile,
     compare_profiles,
     describe_profile,
     load_profile,
@@ -105,13 +106,12 @@ class ConfigCommands(SettingControls):
         settings and leave others, such as the output power, as they are.
         """
         profile = await self.configs.get(name)
-        encoding = Encoding(profile.get("endec", "none") if profile else "none")
+        check_profile(profile, self.connection.require().mhz)
         radio = await self.operate(load_profile, profile)
-        self.encoding = encoding
+        self.encoding = Encoding(profile.get("endec", "none"))
         self.pane.refresh()
-        return CommandResult.append(
-            f"Config loaded: {name}, {radio.summary}" + self.new_advice(None, radio)
-        )
+        text = f"Config loaded: {name}, {radio.summary}"
+        return self.with_notes(text, radio.advice())
 
     @command(
         name="radio config list", result_title="Saved settings", record_history=False
@@ -169,7 +169,7 @@ class ConfigCommands(SettingControls):
 
     @command(
         name="radio config delete",
-        confirmation="Delete these saved settings?",
+        confirmation="Delete the saved settings {name}?",
         arguments={"name": SAVED},
     )
     async def radio_config_delete(self, name: str):
@@ -206,6 +206,5 @@ class ConfigCommands(SettingControls):
             return dongle.snapshot()
 
         radio = await self.operate(work)
-        return CommandResult.append(
-            f"Registers written: {radio.summary}" + self.new_advice(None, radio)
-        )
+        text = f"Registers written: {radio.summary}"
+        return self.with_notes(text, radio.advice())

@@ -28,7 +28,7 @@ from ctrfcat.formatting import (
     plural,
 )
 from ctrfcat.jobs import Job
-from ctrfcat.options import LowballLevel, View
+from ctrfcat.options import SYNC_WORDS, LowballLevel, View
 from ctrfcat.recording import Session
 from ctrfcat.settings import RadioSettings, rssi_dbm
 from ctrfcat.units import format_dbm, format_megahertz, format_seconds
@@ -37,6 +37,7 @@ from ctrfcat.units import format_dbm, format_megahertz, format_seconds
 POLL = 0.2
 # Seconds between level measurements while a scan waits on a frequency.
 LEVEL_INTERVAL = 0.05
+KNOWN_SYNC_WORDS = {int(word, 16): use for word, use in SYNC_WORDS}
 MAX_HITS = 5
 MAX_ROWS = 15
 BAR_WIDTH = 30
@@ -85,13 +86,17 @@ class ReceiveJob(Job):  # pylint: disable=abstract-method
             parts.append(f"saved as {self.session.name}")
         return ", ".join(parts)
 
-    async def begin(self, radio: RadioSettings, action: str, **details) -> None:
+    async def begin(
+        self, radio: RadioSettings, action: str, remark: str = "", **details
+    ) -> None:
         """Open the capture, and say what is happening where."""
         self.session = await self.app.recorder.begin(
             self.activity, self.name, radio, **details
         )
         self.app.recorder.job = self.session
         lines = [f"{action}, recording as {self.session.name}. {self.ending}"]
+        if remark:
+            lines.append(remark)
         if notes := radio.advice():
             lines.append(bullets(notes))
         self.app.pane.append("\n".join([*lines, self.table.header]))
@@ -290,10 +295,9 @@ class DiscoverJob(ReceiveJob):
         await self.begin(
             radio,
             f"Receiving on {radio.summary} with lowball level {self.level}",
+            self.criteria.text if self.criteria else "",
             lowball=self.level.value,
         )
-        if self.criteria:
-            self.app.pane.append(self.criteria.text)
 
     async def work(self) -> None:
         """Show packets, or only those in which something was found."""
@@ -329,14 +333,16 @@ class DiscoverJob(ReceiveJob):
     def ranking(self) -> list[int]:
         """Return possible sync words, the most likely first.
 
-        Words sent twice are nearly certain. Among the others, the ones around the
-        true word occur just as often, so their place in each packet decides.
+        Words sent twice are nearly certain. The others occur as often as their
+        neighbors at other bit offsets, so words that are in wide use go first, and
+        then the place in each packet decides.
         """
         return sorted(
             self.words,
             key=lambda word: (
                 -self.twice[word],
                 -self.words[word],
+                word not in KNOWN_SYNC_WORDS,
                 self.places[word] / self.words[word],
             ),
         )
@@ -353,11 +359,11 @@ class DiscoverJob(ReceiveJob):
         self.app.sync_words.update({word: self.words[word] for word in ranking})
         rows = [
             "Possible sync words, most likely first:",
-            "  Word  Packets  Twice  Bits",
+            "  Word  Packets  Twice  Bits              Known use",
         ]
         rows += [
             f"  {word:04X}  {self.words[word]:>7}  {self.twice[word] or '-':>5}  "
-            f"{word:016b}"
+            f"{word:016b}  {KNOWN_SYNC_WORDS.get(word, '')}".rstrip()
             for word in ranking
         ]
         rows.append(

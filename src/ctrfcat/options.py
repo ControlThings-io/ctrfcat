@@ -5,7 +5,7 @@ quoted in descriptions come from TI's CC1110Fx/CC1111Fx datasheet (SWRS033H), an
 the 2.4 GHz power levels from the CC2510Fx/CC2511Fx datasheet (SWRS055G).
 """
 
-from ctui import CompletionItem
+from ctui import CommandValidationError, CompletionItem
 
 from ctrfcat.suggestions import Choice, Option
 
@@ -160,7 +160,7 @@ class RadioMode(Choice):
     label = "radio mode"
     options = (
         Option("rx", 0x02, "Receive; packets wait in the queue until read"),
-        Option("tx", 0x03, "Transmit a continuous carrier; asks for confirmation"),
+        Option("tx", 0x03, "Transmit a continuous carrier, which blocks the channel"),
         Option("idle", 0x04, "Neither receive nor transmit"),
     )
 
@@ -171,7 +171,7 @@ class Strobe(Choice):
     label = "strobe"
     options = (
         Option("rx", 0x02, "Start receiving once"),
-        Option("tx", 0x03, "Key the transmitter; asks for confirmation"),
+        Option("tx", 0x03, "Transmit a carrier until the next operation"),
         Option("idle", 0x04, "Stop receiving or transmitting"),
         Option("fstxon", 0x00, "Lock the synthesizer, ready to transmit quickly"),
         Option("cal", 0x01, "Calibrate the synthesizer for this frequency"),
@@ -273,11 +273,15 @@ class Preset(Choice):
 
     label = "preset"
     options = (
-        Option("900mhz", "setup900MHz", "500 kBd MSK receiver, sync 0B0B"),
+        Option(
+            "900mhz",
+            "setup900MHz",
+            "500 kBd MSK receiver, sync 0B0B; keeps the frequency",
+        ),
         Option(
             "900mhz-hoptrans",
             "setup900MHzHopTrans",
-            "Variable-length MSK for hopping transmitters, sync 0B0B",
+            "Variable-length MSK for hopping, sync 0B0B; keeps the frequency",
         ),
         Option(
             "900mhz-conttrans",
@@ -292,7 +296,7 @@ class Preset(Choice):
         Option(
             "24330mhz",
             "setup24330MHz",
-            "RfCat's own 2.4 GHz link; for CC2510/CC2511 dongles",
+            "2.4 GHz link for CC2510/CC2511 dongles; keeps the frequency",
         ),
     )
 
@@ -348,68 +352,102 @@ class UsbApp(Choice):
 # Firmware command numbers per application, for dongle send and dongle recv.
 USB_COMMANDS = {
     0x42: {
-        0x01: "NIC_RECV: received packets",
-        0x02: "NIC_XMIT: transmit up to 255 bytes",
-        0x03: "NIC_SET_ID: set the network ID",
-        0x05: "NIC_SET_RECV_LARGE: receive blocks over 255 bytes",
-        0x06: "NIC_SET_AES_MODE: AES mode bits",
-        0x07: "NIC_GET_AES_MODE: read the AES mode",
-        0x08: "NIC_SET_AES_IV: 16-byte IV",
-        0x09: "NIC_SET_AES_KEY: 16-byte key",
-        0x0A: "NIC_SET_AMP_MODE: external amplifier",
-        0x0B: "NIC_GET_AMP_MODE: read the amplifier mode",
-        0x0C: "NIC_LONG_XMIT: start a long transmission",
-        0x0D: "NIC_LONG_XMIT_MORE: continue a long transmission",
-        0x10: "FHSS_SET_CHANNELS: hop table",
-        0x11: "FHSS_NEXT_CHANNEL: hop once",
-        0x12: "FHSS_CHANGE_CHANNEL: tune to one channel",
-        0x13: "FHSS_SET_MAC_THRESHOLD: cycles per hop",
-        0x14: "FHSS_GET_MAC_THRESHOLD: read cycles per hop",
-        0x15: "FHSS_SET_MAC_DATA: broken in current firmware",
-        0x16: "FHSS_GET_MAC_DATA: read hopping state",
-        0x17: "FHSS_XMIT: queue a packet for the next hop",
-        0x18: "FHSS_GET_CHANNELS: read the hop table",
-        0x20: "FHSS_SET_STATE: MAC state",
-        0x21: "FHSS_GET_STATE: read the MAC state",
-        0x22: "FHSS_START_SYNC: synchronize to a cell",
-        0x23: "FHSS_START_HOPPING: start hopping",
-        0x24: "FHSS_STOP_HOPPING: stop hopping",
-        0x40: "RFCAT_START_SPECAN: start spectrum sweeps",
-        0x41: "RFCAT_STOP_SPECAN: stop spectrum sweeps",
+        0x01: ("NIC_RECV", "Received packets"),
+        0x02: ("NIC_XMIT", "Transmit up to 255 bytes"),
+        0x03: ("NIC_SET_ID", "Set the network ID"),
+        0x05: ("NIC_SET_RECV_LARGE", "Receive blocks over 255 bytes"),
+        0x06: ("NIC_SET_AES_MODE", "Set the AES mode bits"),
+        0x07: ("NIC_GET_AES_MODE", "Read the AES mode"),
+        0x08: ("NIC_SET_AES_IV", "Set the 16-byte IV"),
+        0x09: ("NIC_SET_AES_KEY", "Set the 16-byte key"),
+        0x0A: ("NIC_SET_AMP_MODE", "Switch the external amplifier"),
+        0x0B: ("NIC_GET_AMP_MODE", "Read the amplifier mode"),
+        0x0C: ("NIC_LONG_XMIT", "Start a long transmission"),
+        0x0D: ("NIC_LONG_XMIT_MORE", "Continue a long transmission"),
+        0x10: ("FHSS_SET_CHANNELS", "Load the hop table"),
+        0x11: ("FHSS_NEXT_CHANNEL", "Hop once"),
+        0x12: ("FHSS_CHANGE_CHANNEL", "Tune to one channel"),
+        0x13: ("FHSS_SET_MAC_THRESHOLD", "Set cycles per hop"),
+        0x14: ("FHSS_GET_MAC_THRESHOLD", "Read cycles per hop"),
+        0x15: ("FHSS_SET_MAC_DATA", "Broken in current firmware"),
+        0x16: ("FHSS_GET_MAC_DATA", "Read hopping timers and counters"),
+        0x17: ("FHSS_XMIT", "Queue a packet for the next hop"),
+        0x18: ("FHSS_GET_CHANNELS", "Read the hop table"),
+        0x20: ("FHSS_SET_STATE", "Set the hopping state"),
+        0x21: ("FHSS_GET_STATE", "Read the hopping state"),
+        0x22: ("FHSS_START_SYNC", "Synchronize to a cell"),
+        0x23: ("FHSS_START_HOPPING", "Start hopping"),
+        0x24: ("FHSS_STOP_HOPPING", "Stop hopping"),
+        0x40: ("RFCAT_START_SPECAN", "Start spectrum sweeps"),
+        0x41: ("RFCAT_STOP_SPECAN", "Stop spectrum sweeps"),
     },
-    0x43: {0x01: "Spectrum sweeps"},
+    0x43: {
+        0x01: ("SPECAN_QUEUE", "Levels of one sweep"),
+    },
     0xFE: {
-        0xF0: "DEBUG_CMD_STRING: text",
-        0xF1: "DEBUG_CMD_HEX: one byte",
-        0xF2: "DEBUG_CMD_HEX16: two bytes",
-        0xF3: "DEBUG_CMD_HEX32: four bytes",
-        0xF4: "DEBUG_CMD_INT: number",
+        0xF0: ("DEBUG_CMD_STRING", "A line of text"),
+        0xF1: ("DEBUG_CMD_HEX", "One byte in hex"),
+        0xF2: ("DEBUG_CMD_HEX16", "Two bytes in hex"),
+        0xF3: ("DEBUG_CMD_HEX32", "Four bytes in hex"),
+        0xF4: ("DEBUG_CMD_INT", "A number"),
     },
     0xFF: {
-        0x80: "SYS_CMD_PEEK: read memory",
-        0x81: "SYS_CMD_POKE: write memory",
-        0x82: "SYS_CMD_PING: echo",
-        0x83: "SYS_CMD_STATUS: USB buffer status",
-        0x84: "SYS_CMD_POKE_REG: does nothing in current firmware",
-        0x85: "SYS_CMD_GET_CLOCK: firmware clock",
-        0x86: "SYS_CMD_BUILDTYPE: build name",
-        0x87: "SYS_CMD_BOOTLOADER: enter the bootloader",
-        0x88: "SYS_CMD_RFMODE: radio mode",
-        0x89: "SYS_CMD_COMPILER: compiler version",
-        0x8E: "SYS_CMD_PARTNUM: chip part number",
-        0x8F: "SYS_CMD_RESET: restart the firmware",
-        0x90: "SYS_CMD_CLEAR_CODES: clear debug codes",
-        0x91: "SYS_CMD_DEVICE_SERIAL_NUMBER: serial number",
-        0x93: "SYS_CMD_LED_MODE: LED control",
+        0x80: ("SYS_CMD_PEEK", "Read memory"),
+        0x81: ("SYS_CMD_POKE", "Write memory"),
+        0x82: ("SYS_CMD_PING", "Send data back"),
+        0x83: ("SYS_CMD_STATUS", "Read the USB buffer status"),
+        0x84: ("SYS_CMD_POKE_REG", "Does nothing in current firmware"),
+        0x85: ("SYS_CMD_GET_CLOCK", "Read the firmware clock"),
+        0x86: ("SYS_CMD_BUILDTYPE", "Read the build name"),
+        0x87: ("SYS_CMD_BOOTLOADER", "Enter the bootloader"),
+        0x88: ("SYS_CMD_RFMODE", "Set the radio mode"),
+        0x89: ("SYS_CMD_COMPILER", "Read the compiler version"),
+        0x8E: ("SYS_CMD_PARTNUM", "Read the chip part number"),
+        0x8F: ("SYS_CMD_RESET", "Restart the firmware"),
+        0x90: ("SYS_CMD_CLEAR_CODES", "Clear debug codes"),
+        0x91: ("SYS_CMD_DEVICE_SERIAL_NUMBER", "Read the serial number"),
+        0x93: ("SYS_CMD_LED_MODE", "Switch the LED"),
     },
 }
 
 
+class UsbCommand(int):
+    """A firmware command given by number or by the name rflib has for it.
+
+    app is the application that a name belongs to, and None for a number.
+    """
+
+    label = "command"
+    app: int | None = None
+
+    def __new__(cls, text):
+        """Look up a name such as SYS_CMD_PING, or parse 0 to 255."""
+        name = str(text).strip().upper().replace("-", "_")
+        for app, commands in USB_COMMANDS.items():
+            for number, (known, _) in commands.items():
+                if name == known:
+                    instance = super().__new__(cls, number)
+                    instance.app = app
+                    return instance
+        try:
+            number = int(str(text), 0)
+        except ValueError:
+            number = -1
+        if not 0 <= number <= 0xFF:
+            raise CommandValidationError(
+                f"{cls.label} must be a name such as SYS_CMD_PING, or 0 to 255"
+            )
+        return super().__new__(cls, number)
+
+
 def usb_commands(context) -> list[CompletionItem]:
-    """Suggest command numbers for the application entered before them."""
-    app = context.arguments.get("app")
-    commands = USB_COMMANDS.get(app.value, {}) if app is not None else {}
-    return [CompletionItem(f"{number:#04x}", text) for number, text in commands.items()]
+    """Suggest commands of the application that was entered before them."""
+    application = context.arguments.get("application")
+    commands = USB_COMMANDS.get(application.value, {}) if application else {}
+    return [
+        CompletionItem(name, f"{number:#04x}: {use}")
+        for number, (name, use) in commands.items()
+    ]
 
 
 FREQUENCIES = (
@@ -458,6 +496,9 @@ SYNC_WORDS = (
     ("D391", "TI's default for CC11xx chips"),
     ("2DD4", "HopeRF and many hobby radio modules"),
     ("0C4E", "RfCat's own default"),
+    ("543D", "Wireless M-Bus meters in T mode"),
+    ("7696", "Wireless M-Bus meters in S mode"),
+    ("904E", "IEEE 802.15.4g smart meters and networks"),
     ("AAAA", "Preamble pattern, as used by lowball"),
     ("0B0B", "rflib's 900 MHz presets"),
 )

@@ -98,8 +98,11 @@ class SpectrumChart:
             f"{format_megahertz(freq)} MHz {level:.1f} dBm" for freq, level in peaks
         )
 
-    def render(self, columns: int, rows: int) -> str:
-        """Return the chart with its axes, waterfall, legend, and peaks."""
+    def render(self, columns: int, rows: int, live: bool = True) -> str:
+        """Return the chart with its axes, waterfall, legend, and peaks.
+
+        A live chart keeps room for the seconds to come, so that it does not jump.
+        """
         room = max(columns - AXIS_WIDTH - 1, 16)
         group = math.ceil(self.channels / room)
         spare = rows - OTHER_ROWS
@@ -111,7 +114,8 @@ class SpectrumChart:
         for _, levels in reversed(self.slices[-slices:]):
             shades = (_glyph(SHADES, level) for level in _grouped(levels, group))
             lines.append(" " * AXIS_WIDTH + "".join(shades).rstrip())
-        lines += [""] * (slices - len(self.slices))
+        if live:
+            lines += [""] * (slices - len(self.slices))
         lines.append(
             f"{BLOCKS[-1]} latest sweep  {HOLD} highest so far  below: seconds, newest "
             "first, dark is strong"
@@ -282,7 +286,7 @@ class SpectrumJob(Job):
             await self.app.connection.run(self._stop)
         self.app.pane.restore()
         if self.done:
-            chart = self.chart.render(self.app.pane.columns, FINAL_ROWS)
+            chart = self.chart.render(self.app.pane.columns, FINAL_ROWS, live=False)
             self.app.pane.append(f"{self._heading()}\n{self.notes}{chart}")
 
     def _stop(self, dongle: Dongle) -> None:

@@ -10,7 +10,7 @@ import inspect
 import sqlite3
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import partial
@@ -18,11 +18,18 @@ from types import UnionType
 from typing import Any, get_args
 
 import rflib
-from ctui import CommandError, CompletionItem, ConfirmationRequired, CtuiApp
+from ctui import (
+    CommandError,
+    CompletionContext,
+    CompletionItem,
+    ConfirmationRequired,
+    CtuiApp,
+    PathCompleter,
+)
 
 from ctrfcat.connection import Connection
 from ctrfcat.dongle import Dongle
-from ctrfcat.formatting import Packet, clock, decoded, plural
+from ctrfcat.formatting import Packet, aligned, clock, decoded, plural
 from ctrfcat.jobs import JobRunner
 from ctrfcat.options import Encoding, RadioMode
 from ctrfcat.output import OutputPane
@@ -93,6 +100,30 @@ class RadioApp(CtuiApp):
         finally:
             _approval.reset(token)
             self.pane.flush()
+
+    def format_help(self, target=""):
+        """Return ctui's reference, and what the choices of each argument mean."""
+        text = super().format_help(target)
+        name = text.partition("\n")[0].removeprefix("Help: ")
+        item = self.commands.commands.get(name)
+        choices = "\n\n".join(self._choices(item)) if item else ""
+        if not choices:
+            return text
+        body, separator, hint = text.rpartition("\n\nUse help <command>")
+        return f"{body}\n\n{choices}{separator}{hint}"
+
+    def _choices(self, item) -> Iterator[str]:
+        """Yield the choices of every argument that only accepts certain words."""
+        for parameter in item.parameters:
+            argument = item.arguments.get(parameter.name)
+            complete = argument and argument.completer
+            # Suggestions for values that can be anything are not worth a list here.
+            if not complete or isinstance(complete, PathCompleter):
+                continue
+            context = CompletionContext(item, parameter, "", {}, self)
+            label = ", ".join(argument.flags) or parameter.name
+            rows = [(choice.value, choice.help) for choice in complete(context)]
+            yield f"Choices for {label}:\n{aligned(rows, '  ')}"
 
     async def _before_command(self, command, arguments) -> None:
         """Finish recording before the project changes or is copied."""
@@ -175,7 +206,11 @@ class RadioApp(CtuiApp):
             if dongle.lost:
                 parts.append("disconnected")
             elif dongle.settings:
-                parts += [dongle.settings.summary, RadioMode.named(dongle.mode)]
+                mode = RadioMode.named(dongle.mode)
+                parts += [
+                    dongle.settings.summary,
+                    "CARRIER ON" if mode == "tx" else mode,
+                ]
             if dongle.before_lowball:
                 parts.append("lowball")
             if self.encoding.value:

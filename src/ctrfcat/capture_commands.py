@@ -279,7 +279,7 @@ class CaptureCommands(RadioApp):
 
     @command(
         name="capture delete",
-        confirmation="Delete this capture and all of its packets?",
+        confirmation="Delete the capture {name} with all of its packets?",
         arguments={"name": NAME},
     )
     async def capture_delete(self, name: str):

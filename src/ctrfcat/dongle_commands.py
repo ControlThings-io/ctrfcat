@@ -3,6 +3,7 @@
 import asyncio
 import struct
 import time
+from importlib.metadata import version
 
 import rflib
 from ctui import Argument, CommandError, CommandResult, command
@@ -17,11 +18,11 @@ from ctrfcat.discovery import (
 )
 from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
 from ctrfcat.formatting import aligned, clock, plural
-from ctrfcat.options import USB_COMMANDS, UsbApp, usb_commands
+from ctrfcat.options import USB_COMMANDS, UsbApp, UsbCommand, usb_commands
 from ctrfcat.payloads import Payload, hex_lines
 from ctrfcat.profiles import LAST_PROFILE, compare_profiles, describe_profile
 from ctrfcat.suggestions import Suggestions, measured, switch
-from ctrfcat.units import Byte, Count, Milliseconds, format_milliseconds
+from ctrfcat.units import Count, Milliseconds, format_milliseconds
 
 PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # Code pairs in the memory that rflib checks for CC-Bootloader.
@@ -80,6 +81,15 @@ def _ping_control(dongle: Dongle) -> bool:
     )
     # The first byte is the request type, which depends on the operating system.
     return reply[1:] == struct.pack("<BHHH", request, value, 0, length)
+
+
+def _check_command(application: UsbApp, cmd: UsbCommand | None) -> None:
+    """Refuse a command name that belongs to another firmware application."""
+    if cmd is not None and cmd.app not in (None, application.value):
+        raise CommandError(
+            f"{USB_COMMANDS[cmd.app][cmd][0]} belongs to {UsbApp.named(cmd.app)}, not "
+            f"to {application}"
+        )
 
 
 def _describe_code(names: dict[int, str], code: int) -> str:
@@ -186,13 +196,13 @@ class DongleCommands(RadioApp):
         rows = [
             ("Dongle", found.label),
             ("Manufacturer", found.maker),
-            ("USB", f"{UsbId(':'.join(f'{item:x}' for item in found.usb_id))}"),
+            ("USB ID", "" if found.simulated else found.usb_name),
             ("Chip", f"{dongle.chipstr}, {dongle.mhz} MHz crystal"),
             ("Firmware", self.connection.firmware),
             ("Compiler", compiler.rstrip(b"\0").decode("ascii", "replace")),
             ("Firmware serial", serial.hex()),
             ("Bootloader", "CC-Bootloader" if present else "not installed"),
-            ("rflib", str(rflib.RFLIB_VERSION)),
+            ("RfCat library", f"{version('rfcat')} (rflib {rflib.RFLIB_VERSION})"),
             ("Radio", dongle.settings.summary if dongle.settings else "not read yet"),
             ("Activity", ", ".join(self.jobs.progress) or "none"),
         ]
@@ -333,16 +343,19 @@ class DongleCommands(RadioApp):
     @command(
         name="dongle send",
         arguments={
-            "app": UsbApp.argument("Firmware application"),
-            "cmd": Argument("Command number", completer=Suggestions(usb_commands)),
+            "application": UsbApp.argument("Firmware application"),
+            "cmd": Argument(
+                "Command name such as SYS_CMD_PING, or its number",
+                completer=Suggestions(usb_commands),
+            ),
             "data": Argument("Command data as hex, text:..., or bits:..."),
             "wait": WAIT,
         },
     )
     async def dongle_send(
         self,
-        app: UsbApp,
-        cmd: Byte,
+        application: UsbApp,
+        cmd: UsbCommand,
         data: Payload | None = None,
         wait: Milliseconds = Milliseconds(1000),
     ):
@@ -351,14 +364,17 @@ class DongleCommands(RadioApp):
         This reaches functions of custom firmware that ctrfcat has no command for.
         Nothing checks the data, and a wrong command can stop the firmware.
         """
-        reply, _ = await self.operate(Dongle.send, app.value, cmd, data or b"", wait)
+        _check_command(application, cmd)
+        reply, _ = await self.operate(
+            Dongle.send, application.value, int(cmd), data or b"", wait
+        )
         await self.operate(Dongle.snapshot)
-        return CommandResult.append(_message_text(app.value, cmd, reply))
+        return CommandResult.append(_message_text(application.value, cmd, reply))
 
     @command(
         name="dongle recv",
         arguments={
-            "app": UsbApp.argument("Firmware application"),
+            "application": UsbApp.argument("Firmware application"),
             "cmd": Argument(
                 "Only messages of this command",
                 completer=Suggestions(usb_commands),
@@ -372,35 +388,38 @@ class DongleCommands(RadioApp):
     )
     async def dongle_recv(
         self,
-        app: UsbApp,
-        cmd: Byte | None = None,
+        application: UsbApp,
+        cmd: UsbCommand | None = None,
         wait: Milliseconds = Milliseconds(1000),
         all: bool = False,  # pylint: disable=redefined-builtin
     ):
         """Show a raw message that the firmware sent without being asked."""
         self.jobs.check(alone=True)
+        _check_command(application, cmd)
         dongle = self.connection.require()
         if all:
-            queues = dongle.recvAll(app.value, cmd)
+            queues = dongle.recvAll(application.value, cmd)
             queues = queues if cmd is None else {cmd: queues}
             lines = [
-                _message_text(app.value, number, payload)
+                _message_text(application.value, number, payload)
                 for number, messages in queues.items()
                 for payload, _ in messages
             ]
             return CommandResult.append("\n".join(lines) or "No messages are waiting")
         try:
-            reply, _ = await asyncio.to_thread(dongle.recv, app.value, cmd, wait)
+            reply, _ = await asyncio.to_thread(
+                dongle.recv, application.value, cmd, wait
+            )
         except DongleTimeout:
             return CommandResult.append(
                 f"No message within {format_milliseconds(wait)}"
             )
-        return CommandResult.append(_message_text(app.value, cmd, reply))
+        return CommandResult.append(_message_text(application.value, cmd, reply))
 
 
 def _message_text(app: int, cmd: int | None, payload: bytes) -> str:
     """Return a firmware message with the name of its command."""
-    name = USB_COMMANDS.get(app, {}).get(cmd, "").partition(":")[0]
+    name, _ = USB_COMMANDS.get(app, {}).get(cmd, ("", ""))
     origin = f"{app:#04x}" + ("" if cmd is None else f"/{cmd:#04x}")
     lead = f"{origin} {name}".rstrip() + f", {plural(len(payload), 'byte')}: "
     if len(payload) <= 16:

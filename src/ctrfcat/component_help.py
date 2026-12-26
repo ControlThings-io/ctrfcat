@@ -118,7 +118,7 @@ Use help capture for the full generated command reference.""",
 bits show aaaa2dd4
 bits decode 66999969 manchester
 bits syncwords aaaaaaaa2dd40102
-bits checksum 0102030a bits:00000001
+bits checksum 21071000010866a7,21071000020868aa
 bits picture 5a5a5a5a --width 16
 bits whiten ffffffff
 
@@ -132,6 +132,8 @@ GROUPS = {
     "packet set": "Change a packet setting",
     "aes set": "Set the AES mode, key, or IV",
     "hop set": "Change the hop list, timing, or state",
+    "radio adjust": "Correct a setting by what the radio measured",
+    "modem calculate": "Let RfCat choose a setting that fits the others",
 }
 
 
@@ -172,6 +174,8 @@ class ComponentHelp(RadioApp):
     packet_set_group = _group("packet set", GROUPS["packet set"])
     aes_set_group = _group("aes set", GROUPS["aes set"])
     hop_set_group = _group("hop set", GROUPS["hop set"])
+    radio_adjust_group = _group("radio adjust", GROUPS["radio adjust"])
+    modem_calculate_group = _group("modem calculate", GROUPS["modem calculate"])
 
     def format_ui_help(self, target=None):
         """Return an overview for its marker, or ctui's generated help."""

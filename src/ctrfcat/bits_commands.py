@@ -31,6 +31,7 @@ from ctrfcat.explore_commands import Sensitivity
 from ctrfcat.formatting import Packet, aligned, plural
 from ctrfcat.options import DATA_RATES
 from ctrfcat.payloads import Payload, bit_text, hex_lines
+from ctrfcat.receiving import KNOWN_SYNC_WORDS
 from ctrfcat.suggestions import Suggestions, measured
 from ctrfcat.units import Baud, Count, Integer, format_baud
 
@@ -215,8 +216,13 @@ class BitsCommands(RadioApp):
             return CommandResult.append(
                 f"No preamble of {plural(minpreamble, 'byte')} followed by a word"
             )
+        # Sorting is stable, so other words stay in the order they were found.
+        words = sorted(set(words) - set(twice), key=words.index)
+        words = sorted(words, key=lambda word: word not in KNOWN_SYNC_WORDS)
         lines = [f"{word:04X}  sent twice, nearly certain" for word in twice]
-        lines += [f"{word:04X}" for word in words if word not in twice]
+        lines += [
+            f"{word:04X}  {KNOWN_SYNC_WORDS.get(word, '')}".rstrip() for word in words
+        ]
         return CommandResult.append(
             "\n".join(["Possible sync words, most likely first:", *lines])
         )

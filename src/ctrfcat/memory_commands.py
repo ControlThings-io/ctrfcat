@@ -5,7 +5,7 @@ from tabulate import tabulate
 
 from ctrfcat.core import RadioApp
 from ctrfcat.dongle import Dongle
-from ctrfcat.formatting import aligned, plural
+from ctrfcat.formatting import aligned, bullets, plural
 from ctrfcat.payloads import Payload, ascii_view
 from ctrfcat.registers import (
     BASE,
@@ -292,6 +292,8 @@ class MemoryCommands(RadioApp):
 
     async def _change(self, register: RegisterName, write) -> CommandResult:
         """Write a register, and show the value that it has afterwards."""
+        if register.register and not register.register.writable:
+            raise CommandError(f"{register.label} is a read-only status register")
         before = self.connection.require().settings
 
         def work(dongle: Dongle):
@@ -301,13 +303,8 @@ class MemoryCommands(RadioApp):
             return value, dongle.snapshot()
 
         value, radio = await self.operate(work)
-        text = _register_text(register, value)
-        notes = [
-            note for note in radio.advice() if not before or note not in before.advice()
-        ]
-        return CommandResult.append(
-            "\n".join([text, *(f"Note: {note}" for note in notes)])
-        )
+        text, notes = _register_text(register, value), radio.advice(before)
+        return CommandResult.append(f"{text}\n{bullets(notes)}" if notes else text)
 
 
 def _register_text(register: RegisterName, value: int) -> str:
@@ -319,7 +316,8 @@ def _register_text(register: RegisterName, value: int) -> str:
         rows = [
             (
                 f"[{item.span}] {item.name}",
-                f"{item.extract(value)}  ({item.extract(value):0{item.size}b})",
+                str(item.extract(value))
+                + (f"  ({item.extract(value):0{item.size}b})" if item.size > 1 else ""),
             )
             for item in known.fields
         ]

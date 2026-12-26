@@ -89,6 +89,11 @@ class Found:
         return SIMULATED if self.simulated else str(self.index)
 
     @property
+    def usb_name(self) -> str:
+        """Return vendor and product ID in the usual notation."""
+        return f"{self.usb_id[0]:04x}:{self.usb_id[1]:04x}"
+
+    @property
     def label(self) -> str:
         """Return the product name with its serial number."""
         return self.product + (f" {self.serial}" if self.serial else "")
@@ -249,7 +254,7 @@ def describe_dongles(dongles: list[Found]) -> str:
             item.product,
             item.maker,
             item.serial,
-            f"{item.usb_id[0]:04x}:{item.usb_id[1]:04x}",
+            item.usb_name,
             f"{item.location[0]}:{item.location[1]}",
             item.problem or "ready",
         ]

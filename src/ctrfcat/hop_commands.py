@@ -58,6 +58,14 @@ class ChannelList(tuple):
         """Return the message shown when text cannot be parsed."""
         return "channels must be 1 to 255 numbers from 0 to 255, such as 1,5,9-13"
 
+    @property
+    def cycle(self) -> "ChannelList":
+        """Return the part that repeats until the end of the list."""
+        for size in range(1, len(self)):
+            if all(item == self[index % size] for index, item in enumerate(self)):
+                return ChannelList(self[:size])
+        return self
+
     def __str__(self) -> str:
         """Return the list with ranges written short."""
         parts: list[list[int]] = []
@@ -124,16 +132,17 @@ class HopCommands(RadioApp):
                 dongle.snapshot(),
             )
 
-        data, channels, period, running, radio = await self.operate(work)
+        data, table, period, running, radio = await self.operate(work)
         state, threshold, _, _, hops, index = data[:6]
         text = HopState.describe(state)
+        channels = ChannelList(table).cycle
         return {
             "running": ("Hopping", "yes" if running else "no"),
             "state": ("State", HopState.named(state) + (f"  ({text})" if text else "")),
             "period": ("Period", f"{format_milliseconds(period)} on each channel"),
             "threshold": ("Threshold", f"{plural(threshold, 'cycle')} per channel"),
-            "channels": ("Channels", str(ChannelList(channels)) if channels else "-"),
-            "count": ("List length", f"{len(channels)}, {hops} hops per round"),
+            "channels": ("Channels", str(channels) or "none"),
+            "count": ("Round", f"{hops} hops over {plural(len(channels), 'channel')}"),
             "position": ("Position", str(index)),
             "frequency": ("Frequency", format_frequency(radio.carrier)),
         }
