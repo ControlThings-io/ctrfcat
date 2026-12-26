@@ -167,11 +167,12 @@ class BitsCommands(RadioApp):
         arguments={"data": DATA, "code": LineCode.argument("Line code")},
     )
     def bits_encode(self, data: Payload, code: LineCode = LineCode("manchester")):
-        """Turn every bit into two symbols."""
-        try:
-            return self._result(encode(data, code))
-        except ValueError as error:
-            raise CommandError(str(error)) from error
+        """Turn every bit into two symbols, or three with pwm.
+
+        pwm makes 110 of a one, and 100 of a zero. Enter other timings symbol by
+        symbol with bits:....
+        """
+        return self._result(encode(data, code))
 
     @command(
         name="bits decode",

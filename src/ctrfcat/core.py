@@ -241,6 +241,8 @@ class RadioApp(CtuiApp):
                     dongle.settings.summary,
                     "CARRIER ON" if mode == "tx" else mode,
                 ]
+            if dongle.hopping:
+                parts.append("hopping")
             if dongle.before_lowball:
                 parts.append("lowball")
         if self.encoding.value:

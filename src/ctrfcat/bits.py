@@ -69,7 +69,7 @@ def section(data: bytes, start: int, end: int) -> bytes:
     """Return the bits from start up to end, realigned to a byte boundary."""
     length = len(data) * 8
     if not 0 <= start < end <= length:
-        raise ValueError(f"bit range must satisfy 0 <= start < end <= {length}")
+        raise ValueError(f"The data has {length} bits; start must be before end")
     return from_bits(to_bits(data)[start:end])
 
 
@@ -137,7 +137,7 @@ def whiten(data: bytes, algorithm: str = "pn9", seed: int = 0x1FF) -> bytes:
 
 
 class LineCode(Choice):
-    """Line codes that this module can decode, and in most cases encode."""
+    """Line codes that this module can encode and decode."""
 
     label = "line code"
     options = (
@@ -159,13 +159,13 @@ class Decoded:
 
 
 def encode(data: bytes, scheme: str) -> bytes:
-    """Return data encoded with a line code; every bit becomes two symbols.
+    """Return data encoded with a line code.
 
-    Raises ValueError for pwm, whose symbol timing depends on the target.
+    Every bit becomes two symbols, and three with pwm: 110 for 1, and 100 for 0.
     """
-    if scheme == "pwm":
-        raise ValueError("PWM timing is device-specific; build it with bits:... input")
     bits = to_bits(data)
+    if scheme == "pwm":
+        return from_bits("".join("110" if bit == "1" else "100" for bit in bits))
     if scheme in ("manchester", "manchester-ieee"):
         one = "10" if scheme == "manchester" else "01"
         return from_bits("".join(one if bit == "1" else one[::-1] for bit in bits))

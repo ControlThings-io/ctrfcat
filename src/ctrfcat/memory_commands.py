@@ -24,7 +24,6 @@ CHUNK = 256
 CONTROL_CHUNK = 64
 PLACES = (
     ("0xdf00", "Radio registers, 62 bytes"),
-    ("0xde00", "USB controller registers"),
     ("0xf000", "Start of RAM, 4 KB"),
     ("0x0000", "Start of flash memory"),
 )
@@ -109,7 +108,11 @@ class MemoryCommands(RadioApp):
     async def memory_peek(
         self, addr: Address, bytecount: ByteCount = ByteCount(1), ep0: bool = False
     ):
-        """Read memory and show it in hex and ASCII."""
+        """Read memory and show it in hex and ASCII.
+
+        Reading has effects at a few addresses: it clears the USB controller's flags
+        at 0xde02 to 0xde06, and takes bytes out of its buffers from 0xde20 on.
+        """
         _check_end(addr, bytecount)
 
         def work(dongle: Dongle) -> bytes:
@@ -203,15 +206,6 @@ class MemoryCommands(RadioApp):
                 for name, value in registers.items()
             )
         )
-
-    @command(name="memory address")
-    async def memory_address(self):
-        """Show the USB controller's registers, starting with USBADDR.
-
-        This uses the control endpoint, like RfCat's ep0GetAddr.
-        """
-        data = await self.operate(Dongle.ep0GetAddr)
-        return CommandResult.append(memory_rows(0xDE00, bytes(data)))
 
     # Registers -----------------------------------------------------------------
 
@@ -308,8 +302,9 @@ class MemoryCommands(RadioApp):
 
 def _register_text(register: RegisterName, value: int) -> str:
     """Return a register's value, purpose, and bit fields."""
-    lines = [f"{register.label} ({int(register):#06x}): {value:#04x}  {value:08b}"]
     known = register.register
+    name = f"{known.name} ({known.address:#06x})" if known else register.label
+    lines = [f"{name}: {value:#04x}  {value:08b}"]
     if known:
         lines[0] += f"  {known.help}"
         rows = [

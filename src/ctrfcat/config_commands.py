@@ -191,8 +191,9 @@ class ConfigCommands(SettingControls):
     async def radio_config_raw(self, data: Payload | None = None):
         """Read or write all radio registers at once, starting at 0xdf00.
 
-        This is the format of RfCat's getRadioConfig and setRadioConfig. The bytes
-        only fit a chip with the same crystal.
+        RfCat's getRadioConfig returns the same bytes, followed by 12 for the status
+        registers, which are accepted but not written. The bytes only fit a chip
+        with the same crystal.
         """
         if data is None:
             radio = await self.operate(Dongle.snapshot)

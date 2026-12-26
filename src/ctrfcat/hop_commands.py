@@ -128,7 +128,7 @@ class HopCommands(RadioApp):
                 dongle.getMACdata(),
                 channels,
                 dongle.hop_period(),
-                dongle.hopping,
+                dongle.check_hopping(),
                 dongle.snapshot(),
             )
 
@@ -188,7 +188,13 @@ class HopCommands(RadioApp):
     )
     async def hop_set_state(self, state: HopState):
         """Set the role; the last three states also start the hop timer."""
-        await self.operate(Dongle.setFHSSstate, state.value)
+
+        def work(dongle: Dongle) -> None:
+            """Set the state, and see whether that started the timer."""
+            dongle.setFHSSstate(state.value)
+            dongle.check_hopping()
+
+        await self.operate(work)
         return CommandResult.append(f"State: {state}  ({state.option.help})")
 
     @command(
@@ -253,6 +259,7 @@ class HopCommands(RadioApp):
             """Stop the timer, leave the hopping state, and return the frequency."""
             dongle.stopHopping()
             dongle.setFHSSstate(rflib.FHSS_STATE_NONHOPPING)
+            dongle.check_hopping()
             return dongle.snapshot().carrier
 
         carrier = await self.operate(work)

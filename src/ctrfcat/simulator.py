@@ -31,6 +31,8 @@ GFSK = Modulation("GFSK").value
 CC11XX_CRC = next(crc for crc in CRCS if crc.name == "CRC-16/CC11xx")
 NOISE_FLOOR = -98.0
 RFST = rflib.X_RFST
+USBADDR = 0xDE00
+FLASH_SIZE = 0x8000
 MARC_BY_STROBE = {
     const.RFST_SFSTXON: const.MARC_STATE_FSTXON,
     const.RFST_SCAL: const.MARC_STATE_IDLE,
@@ -277,6 +279,7 @@ class SimulatedDongle:
         self.memory = bytearray(0x10000)
         self.memory[BASE : BASE + SIZE] = const.FAKE_MEM_DF00[:SIZE]
         self.memory[BASE + 0x36] = 0x11
+        self.memory[USBADDR] = 5
         self.memory[rflib.X_T2PR] = 0xDC
         self.mode = const.RFST_SRX
         self.codes = [0, 0]
@@ -352,7 +355,9 @@ class SimulatedDongle:
             if request == const.EP0_CMD_GET_DEBUG_CODES:
                 return list(self.codes)
             if request == const.EP0_CMD_GET_ADDRESS:
-                return list(b"\xf0\x00" * 20)
+                # The firmware takes the register's value for a pointer.
+                address = self.memory[USBADDR]
+                return list(self.memory[address : address + 40])
             if request == const.EP0_CMD_PEEKX:
                 return list(self.memory[value : value + data])
             if request == const.EP0_CMD_PING0:
@@ -409,11 +414,11 @@ class SimulatedDongle:
         self._reply(const.APP_DEBUG, const.DEBUG_CMD_STRING, text.encode())
 
     def _poke(self, address: int, data: bytes) -> None:
-        """Write memory, except for registers that the chip keeps read-only."""
+        """Write memory, except for flash and read-only registers."""
         for offset, value in enumerate(data, start=address):
             if offset == RFST:
                 self._strobe(value)
-            elif not BASE + 0x36 <= offset < BASE + SIZE:
+            elif offset >= FLASH_SIZE and not BASE + 0x36 <= offset < BASE + SIZE:
                 self.memory[offset & 0xFFFF] = value
 
     def _strobe(self, strobe: int) -> None:

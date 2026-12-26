@@ -472,14 +472,25 @@ def _parse_cca(value: dict[str, int]) -> dict[str, int]:
     return {name: kind(value[name]).value for name, kind in kinds.items()}
 
 
+def _flag(value: Any) -> bool:
+    """Return a saved switch; bool() would take the text "off" for on."""
+    if not isinstance(value, bool):
+        raise ValueError("must be true or false")
+    return value
+
+
 def _switch(register: str, field: str, inverted: bool = False) -> dict[str, Callable]:
-    """Return read and show functions for a one-bit setting."""
+    """Return read, show, and parse functions for a one-bit setting."""
 
     def read(radio: RadioSettings) -> bool:
         """Return whether the feature is on."""
         return bool(radio.bits(register, field)) != inverted
 
-    return {"read": read, "show": lambda radio: "on" if read(radio) else "off"}
+    return {
+        "read": read,
+        "show": lambda radio: "on" if read(radio) else "off",
+        "parse": _flag,
+    }
 
 
 def _preamble(radio: RadioSettings) -> str:
@@ -682,7 +693,6 @@ SETTINGS = {
             "Manchester",
             "Hardware Manchester encoding of the whole packet",
             **_switch("MDMCFG2", "MANCHESTER_EN"),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnableMdmManchester(value),
         ),
         Setting(
@@ -691,7 +701,6 @@ SETTINGS = {
             "Error correction",
             "Forward error correction with interleaving",
             **_switch("MDMCFG1", "FEC_EN"),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnableMdmFEC(value),
         ),
         Setting(
@@ -700,7 +709,6 @@ SETTINGS = {
             "DC filter",
             "Digital DC blocking filter before the demodulator",
             **_switch("MDMCFG2", "DEM_DCFILT_OFF", inverted=True),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnableMdmDCFilter(value),
         ),
         Setting(
@@ -729,7 +737,6 @@ SETTINGS = {
             "CRC",
             "Hardware CRC-16; packets that fail are dropped",
             **_switch("PKTCTRL0", "CRC_EN"),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnablePktCRC(value),
         ),
         Setting(
@@ -738,7 +745,6 @@ SETTINGS = {
             "Data whitening",
             "PN9 whitening of everything after the sync word",
             **_switch("PKTCTRL0", "WHITE_DATA"),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnablePktDataWhitening(value),
         ),
         Setting(
@@ -780,7 +786,6 @@ SETTINGS = {
             "Append status",
             "RSSI and LQI bytes after the payload; RfCat firmware discards them",
             **_switch("PKTCTRL1", "APPEND_STATUS"),
-            parse=bool,
             apply=lambda dongle, value: dongle.setEnablePktAppendStatus(value),
         ),
     )

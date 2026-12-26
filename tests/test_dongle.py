@@ -412,7 +412,7 @@ class HoppingTests(unittest.TestCase):
             with self.assertRaisesRegex(CommandError, "SYNCHED"):
                 dongle.FHSSxmit(b"\x01\x02\x03\x04")
             dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
-            self.assertTrue(dongle.hopping)
+            self.assertTrue(dongle.check_hopping())
             dongle.FHSSxmit(b"\x01\x02\x03\x04")
             self.assertEqual(from_bits(handle.sent[-1].bits).hex(), "01020304")
             with self.assertRaisesRegex(CommandError, "at most 240"):

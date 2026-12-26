@@ -75,6 +75,7 @@ cosmetic or rare.
 | [L40](#l40) | Line codes fail on Python 3 | High | yes | partly fixed |
 | [L41](#l41) | `wtfo` miscounts its input | Low | yes | yes |
 | [L42](#l42) | Library functions print | Low | yes | yes |
+| [L43](#l43) | Any frequency is accepted | Medium | yes | yes |
 
 ### Firmware
 
@@ -100,6 +101,7 @@ cosmetic or rare.
 | [F18](#f18) | Host and firmware disagree about endless repeats | Low |
 | [F19](#f19) | The beacon reads past its buffer | Low |
 | [F20](#f20) | The hop timer handles USB inside an interrupt | Unknown |
+| [F21](#f21) | `ep0GetAddr` returns flash memory | Low |
 
 ## Suggestions for a fork or for reports
 
@@ -431,6 +433,19 @@ has no test.
 
 - Fix: choose the value by chip.
 - ctrfcat: `Dongle.setMaxPower` uses TI's table in `options.py`.
+
+#### L43
+
+**Any frequency is accepted.** `chipcon_nic.py setFreq`
+
+The function writes 100 MHz or 1.5 GHz to a CC1111 without a message, although the
+synthesizer cannot reach them. The user sees a radio that receives nothing. Above
+6.144 GHz, it raises a `struct.error` about a `ubyte`.
+
+- Fix: check the frequency against the chip's bands, and warn or raise.
+- ctrfcat: refuses frequencies that do not fit into the register, and shows a note for
+  those that TI does not specify for the chip. It does not refuse the latter, since
+  dongles often work somewhat beyond the specified bands.
 
 ### Transmission and spectrum
 
@@ -841,6 +856,20 @@ is handling USB at that moment, both work on the same buffers. The effect is unk
 
 - Fix: only mark the packet as due in the interrupt, and send it from the main loop.
 - ctrfcat: cannot avoid it. `hop xmit` is on the hardware checklist.
+
+### USB
+
+#### F21
+
+**`ep0GetAddr` returns flash memory.** `appFHSSNIC.c:1187`, `chipcon_usb.c:865`
+
+`setup_sendx_ep0((__xdata u8*)USBADDR, 40)` takes the value of the register for a
+pointer. A dongle with the USB address 5 therefore sends 40 bytes of its flash memory
+from address 5 on.
+
+- Fix: send `&USBADDR`, and only 1 byte. The registers that follow it include flags
+  that reading clears.
+- ctrfcat: `dongle address` reads the register with `EP0_CMD_PEEKX`.
 
 ## Limitations that shaped ctrfcat
 

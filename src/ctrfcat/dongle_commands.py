@@ -25,6 +25,8 @@ from ctrfcat.suggestions import Suggestions, measured, switch
 from ctrfcat.units import Count, Milliseconds, format_milliseconds
 
 PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+# The chip's USB address register. rflib's ep0GetAddr returns flash memory instead.
+USBADDR = 0xDE00
 BOOTLOADER_WARNING = (
     "Switch to the bootloader? The dongle then only accepts new firmware until it is "
     "plugged in again."
@@ -337,6 +339,18 @@ class DongleCommands(RadioApp):
         """Forget the firmware's last status and error code."""
         await self.operate(Dongle.clearDebugCodes)
         return CommandResult.append("Firmware codes cleared")
+
+    @command(name="dongle address")
+    async def dongle_address(self):
+        """Show the USB address that the chip uses, read from its own register.
+
+        This works through the control endpoint, so it also tells whether the dongle
+        still answers there.
+        """
+        data = await self.operate(Dongle.ep0Peek, USBADDR, 1)
+        if not data:
+            raise CommandError("The dongle returned no address")
+        return CommandResult.append(f"USB address: {data[0] & 0x7F}")
 
     @command(name="dongle log", result_title="Firmware messages", record_history=False)
     async def dongle_log(self):

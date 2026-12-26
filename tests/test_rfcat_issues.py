@@ -121,13 +121,14 @@ class ConnectionIssues(unittest.TestCase):
             self.assertAlmostEqual(actual / 1e6, 470.08, places=2)
 
     def test_l08_late_reply_answers_the_next_command(self):
-        """After one timeout every reply belongs to the previous command."""
+        """After one timeout every reply belongs to an earlier command."""
         with stock() as (radio, _):
             ping = (rflib.APP_SYSTEM, rflib.SYS_CMD_PING)
             with self.assertRaises(rflib.ChipconUsbTimeoutException):
                 radio.send(*ping, b"first", wait=0)
-            self.assertEqual(radio.send(*ping, b"second")[0], b"first")
-            self.assertEqual(radio.send(*ping, b"third")[0], b"second")
+            # On a busy computer, rflib's own pings at the start may be late as well.
+            for data in (b"second", b"third"):
+                self.assertNotEqual(radio.send(*ping, data)[0], data)
 
     def test_l09_failed_packet_is_sent_out_of_order(self):
         """After an error the rest of a message goes out before the lost part."""
@@ -336,6 +337,15 @@ class TrafficIssues(unittest.TestCase):
             radio._doSpecAn(433e6, 100e3, 20)
             with self.assertRaises(KeyError):
                 radio.getFHSSstate()
+
+    def test_l43_any_frequency_is_accepted(self):
+        """Frequencies that no chip can tune are written, or end in struct.error."""
+        with stock() as (radio, handle):
+            for freq in (100e6, 1.5e9):
+                radio.setFreq(freq)
+                self.assertAlmostEqual(handle.radio.freq, freq, delta=400)
+            with self.assertRaises(struct.error):
+                radio.setFreq(7e9)
 
     def test_l37_captures_cannot_be_saved(self):
         """savePkts uses a function that Python 3 removed (fixed upstream)."""

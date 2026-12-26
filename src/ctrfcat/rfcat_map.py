@@ -148,7 +148,7 @@ COMMANDS = {
     "poke16": "memory poke16",
     "ep0Peek": "memory peek --ep0",
     "ep0Poke": "memory poke --ep0",
-    "ep0GetAddr": "memory address",
+    "ep0GetAddr": "dongle address",
     "getInterruptRegisters": "memory interrupts",
     "setRFRegister": "register set",
     "setRFbits": "register setbits",

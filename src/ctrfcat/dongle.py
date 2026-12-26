@@ -125,6 +125,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self.settings: RadioSettings | None = None
         self.before_lowball: RadioSettings | None = None
         self.amplifier: int | None = None
+        self.hopping = False
         self._last_radiocfg = b""
         try:
             super().__init__(safemode=safemode)
@@ -164,6 +165,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
             self.send(rflib.APP_NIC, rflib.RFCAT_STOP_SPECAN, b"")
         self.chipnum = self.getPartNum()
         self.chipstr = rflib.CHIPS.get(self.chipnum, f"chip {self.chipnum:#04x}")
+        self.check_hopping()
         self.setRfMode(self._rfmode)
 
     def answers(self) -> bool:
@@ -685,10 +687,10 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self._hop_index = 0
         return hops
 
-    @property
-    def hopping(self) -> bool:
-        """Return whether the hop timer runs."""
-        return bool(self.peek(rflib.X_T2CTL)[0] & 0x10)
+    def check_hopping(self) -> bool:
+        """Return whether the hop timer runs, and keep the answer in hopping."""
+        self.hopping = bool(self.peek(rflib.X_T2CTL)[0] & 0x10)
+        return self.hopping
 
     def nextChannel(self):
         """Tune to the next channel of the hop list, which is returned.
@@ -725,7 +727,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
                 f"A packet sent while hopping holds at most {rflib.RF_MAX_TX_CHUNK} "
                 "bytes"
             )
-        if self.getMACdata()[0] not in SENDING_STATES or not self.hopping:
+        if self.getMACdata()[0] not in SENDING_STATES or not self.check_hopping():
             raise CommandError(
                 "The radio is not hopping in a state that transmits. Use hop set "
                 "state SYNCHED first"

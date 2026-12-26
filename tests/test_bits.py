@@ -26,8 +26,6 @@ class EncodingTests(unittest.TestCase):
     def test_line_codes_round_trip(self):
         """Decoding returns the data, without violations, for each scheme."""
         for option in bits.LineCode.options:
-            if option.name == "pwm":
-                continue
             with self.subTest(scheme=option.name):
                 symbols = bits.encode(b"\xa5\x3c", option.name)
                 decoded = bits.decode(symbols, option.name)
@@ -49,8 +47,9 @@ class EncodingTests(unittest.TestCase):
 
     def test_pulse_width_code(self):
         """Long and short pulses decode to ones and zeros, as remotes send them."""
-        with self.assertRaises(ValueError):
-            bits.encode(b"\xa5", "pwm")
+        self.assertEqual(bits.encode(b"\xf0", "pwm"), bytes.fromhex("db6924"))
+        with self.assertRaisesRegex(ValueError, "both short and long"):
+            bits.decode(b"\xaa", "pwm")
         code = f"{0xA53C:016b}"
         symbols = "".join("1110" if bit == "1" else "1000" for bit in code)
         decoded = bits.decode(bits.from_bits(symbols), "pwm")
