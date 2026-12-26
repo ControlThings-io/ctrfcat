@@ -267,7 +267,9 @@ def format_milliseconds(value: float) -> str:
 
 
 def format_seconds(value: float) -> str:
-    """Return an elapsed time in seconds, minutes, or hours."""
+    """Return an elapsed time in the most readable unit."""
+    if value < 0.1:
+        return f"{value * 1000:.0f} ms"
     if value < 60:
         return f"{value:.1f} s"
     minutes, seconds = divmod(int(value), 60)

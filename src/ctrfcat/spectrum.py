@@ -16,7 +16,7 @@ from ctui import CommandError
 from ctrfcat.dongle import Checkpoint, Dongle
 from ctrfcat.formatting import plural
 from ctrfcat.jobs import Job
-from ctrfcat.settings import RadioSettings, band_text, rssi_dbm
+from ctrfcat.settings import RadioSettings, band_text, check_range, rssi_dbm
 from ctrfcat.units import format_hertz, format_megahertz, format_seconds
 
 POLL = 0.2
@@ -228,8 +228,9 @@ class SpectrumJob(Job):
 
     def _start(self, dongle: Dongle) -> RadioSettings:
         """Set frequency, spacing, and a filter as wide as one step, then sweep."""
+        step = check_range("chanspc", self.step, dongle.mhz)
         dongle.set_blocksize(0)
-        dongle.setMdmChanSpc(self.step, mhz=dongle.mhz)
+        dongle.setMdmChanSpc(step, mhz=dongle.mhz)
         widths = [
             dongle.mhz * 1e6 / (8 * (4 + mantissa) * 2**exponent)
             for mantissa in range(4)
