@@ -130,10 +130,34 @@ class DiscoveryTests(UsbCase):
 
     def test_missing_libusb(self):
         """The error names the package to install."""
-        with patch("usb.core.find", side_effect=NoBackendError("No backend")):
-            with self.assertRaises(CommandError) as caught:
+        for backend in (None, lambda: None):
+            with (
+                self.subTest(backend=backend),
+                patch("usb.core.find", side_effect=NoBackendError("No backend")),
+                patch.object(discovery, "get_libusb1_backend", backend),
+                self.assertRaises(CommandError) as caught,
+            ):
                 find_dongles()
-        self.assertIn("apt install libusb", str(caught.exception))
+            self.assertIn("apt install libusb", str(caught.exception))
+
+    def test_packaged_libusb(self):
+        """libusb-package helps out where the system has no libusb."""
+        backend, device = object(), usb_device(0x1D50, 0x605B)
+
+        def find(find_all, backend=None):
+            """Return the device only when a backend is given."""
+            self.assertTrue(find_all)
+            if backend is None:
+                raise NoBackendError("No backend")
+            return iter([device])
+
+        self.attach(device)
+        with (
+            patch("usb.core.find", side_effect=find) as called,
+            patch.object(discovery, "get_libusb1_backend", lambda: backend),
+        ):
+            self.assertEqual(find_dongles()[0].product, "YARD Stick One")
+        self.assertIs(called.call_args.kwargs["backend"], backend)
 
     def test_choose(self):
         """An index wins over a serial number, and mistakes list the options."""
@@ -171,7 +195,10 @@ class DiscoveryTests(UsbCase):
         items = await discovery.complete_dongles(context)
         # Tab takes the first suggestion, so the hint that inserts nothing is last.
         self.assertEqual([item.value for item in items], ["sim", ""])
-        with patch("usb.core.find", side_effect=NoBackendError("No backend")):
+        with (
+            patch("usb.core.find", side_effect=NoBackendError("No backend")),
+            patch.object(discovery, "get_libusb1_backend", None),
+        ):
             items = await discovery.complete_dongles(context)
         self.assertEqual([item.value for item in items], ["sim", ""])
         self.assertIn("libusb", items[1].help)

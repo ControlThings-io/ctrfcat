@@ -20,6 +20,12 @@ from usb.legacy import DeviceHandle
 
 from ctrfcat.simulator import SimulatedDongle
 
+try:
+    from libusb_package import get_libusb1_backend
+except ImportError:
+    # A dependency only on Windows and macOS, which have no libusb of their own.
+    get_libusb1_backend = None
+
 SIMULATED = "sim"
 MODELS = {
     (0x1D50, 0x605B): "YARD Stick One",
@@ -37,8 +43,8 @@ BOOTLOADERS = {
 UDEV_HELP = "no USB permission; see Linux permissions in the README"
 BOOTLOADER_HELP = "in bootloader mode; flash firmware or plug it in again"
 NO_LIBUSB = (
-    "libusb was not found, so USB dongles cannot be used. Install libusb 1.0 "
-    "(Debian and Ubuntu: apt install libusb-1.0-0; macOS: brew install libusb)"
+    "libusb was not found, so USB dongles cannot be used. Install libusb 1.0 (apt "
+    "install libusb-1.0-0 on Debian and Ubuntu) or the Python package libusb-package"
 )
 
 
@@ -155,6 +161,17 @@ def _texts(device: Any) -> tuple[list[str], str]:
     return texts, problem
 
 
+def _usb_devices() -> list:
+    """Return all USB devices, with the system's libusb or the one we depend on."""
+    try:
+        return list(usb.core.find(find_all=True))
+    except usb.core.NoBackendError as error:
+        backend = get_libusb1_backend and get_libusb1_backend()
+        if not backend:
+            raise CommandError(NO_LIBUSB) from error
+        return list(usb.core.find(find_all=True, backend=backend))
+
+
 def find_dongles(
     usb_id: tuple[int, int] | None = None, active: Found | None = None
 ) -> list[Found]:
@@ -164,9 +181,7 @@ def find_dongles(
     description is reused, because some systems refuse to open a dongle twice.
     """
     try:
-        devices = list(usb.core.find(find_all=True))
-    except usb.core.NoBackendError as error:
-        raise CommandError(NO_LIBUSB) from error
+        devices = _usb_devices()
     except usb.USBError as error:
         raise CommandError(f"Cannot search USB: {error}") from error
     known = {id(device) for device in recognized(devices)}

@@ -38,6 +38,7 @@ classifiers = [
 ]
 dependencies = [
     "ctui==1.0.0",
+    "libusb-package>=1.0.26.3,<2; sys_platform == 'win32' or sys_platform == 'darwin'",
     "pyusb>=1.2.1,<2",
     "rfcat>=2.0.1,<4",
     "tabulate>=0.8.9,<0.9",
