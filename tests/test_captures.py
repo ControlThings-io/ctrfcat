@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctui import CommandError, CommandValidationError
-from support import AppTestCase
+from support import AppTestCase, typed
 
 from ctrfcat.analysis import (
     ByteColumn,
@@ -308,27 +308,29 @@ class CaptureCommandTests(AppTestCase):
         await self.start("radio set freq 433.92M")
         await self.record()
         path = Path(self.directory) / "walk.json"
-        text = await self.run_command(f"capture export walk {path}")
+        text = await self.run_command(f"capture export walk {typed(path)}")
         self.assertEqual(text, f"Exported 6 packets of walk to {path} as json")
         document = json.loads(path.read_text())
         self.assertEqual(document["summary"], "433.920 MHz 2FSK 38.361 kBd")
-        await self.assert_refused(f"capture export walk {path}", "--replace")
-        await self.run_command(f"capture export walk {path} --replace")
-        await self.assert_refused(f"capture import {path}", "exists; choose another")
+        await self.assert_refused(f"capture export walk {typed(path)}", "--replace")
+        await self.run_command(f"capture export walk {typed(path)} --replace")
+        await self.assert_refused(
+            f"capture import {typed(path)}", "exists; choose another"
+        )
         # The first packet may come long after the start.
         started = datetime.fromisoformat(document["started"]) - timedelta(minutes=5)
         path.write_text(json.dumps({**document, "started": started.isoformat()}))
         before = await self.run_command("capture show walk")
         await self.run_command("project create other")
         self.assertEqual(
-            await self.run_command(f"capture import {path}"),
+            await self.run_command(f"capture import {typed(path)}"),
             "Imported 6 packets as walk",
         )
         head, _, rows = (await self.run_command("capture show walk")).partition("\n")
         self.assertEqual(rows, before.partition("\n")[2])
         self.assertIn(f"{started:%Y-%m-%d %H:%M:%S} UTC", head)
         self.assertEqual(
-            await self.run_command(f"capture import {path} --name again"),
+            await self.run_command(f"capture import {typed(path)} --name again"),
             "Imported 6 packets as again",
         )
 
@@ -336,16 +338,26 @@ class CaptureCommandTests(AppTestCase):
         """The message says how to choose another one."""
         path = Path(self.directory) / "my capture.txt"
         path.write_text("0102\n")
-        await self.assert_refused(f"capture import '{path}'", "Use --name to choose")
-        text = await self.run_command(f"capture import '{path}' --name mine")
+        await self.assert_refused(
+            f"capture import {typed(path)}", "Use --name to choose"
+        )
+        text = await self.run_command(f"capture import {typed(path)} --name mine")
         self.assertEqual(text, "Imported 1 packet as mine")
+
+    async def test_importing_what_a_windows_editor_saved(self):
+        """A byte order mark and Windows line ends are not part of the packets."""
+        path = Path(self.directory) / "edited.txt"
+        path.write_bytes(b"\xef\xbb\xbf0102\r\n0304\r\n")
+        text = await self.run_command(f"capture import {typed(path)}")
+        self.assertEqual(text, "Imported 2 packets as edited")
+        self.assertIn("0102", await self.run_command("capture show edited"))
 
     async def test_export_for_other_tools(self):
         """CSV has one row per packet, and hex one line."""
         await self.start("radio set freq 433.92M")
         await self.record()
         path = Path(self.directory) / "walk.csv"
-        await self.run_command(f"capture export walk {path} --packets 2-3")
+        await self.run_command(f"capture export walk {typed(path)} --packets 2-3")
         rows = list(csv.DictReader(path.read_text().splitlines()))
         self.assertEqual([row["number"] for row in rows], ["2", "3"])
         self.assertEqual(rows[0]["data"], REPORTS[1].hex())
@@ -353,18 +365,18 @@ class CaptureCommandTests(AppTestCase):
         self.assertEqual(rows[0]["modulation"], "2FSK")
         self.assertTrue(rows[0]["time"].endswith("+00:00"))
         path = Path(self.directory) / "walk.txt"
-        await self.run_command(f"capture export walk {path}")
+        await self.run_command(f"capture export walk {typed(path)}")
         self.assertEqual(
             path.read_text().split(), [payload.hex() for payload in REPORTS]
         )
-        await self.run_command(f"capture import {path} --name plain")
+        await self.run_command(f"capture import {typed(path)} --name plain")
+        path = Path(self.directory) / "missing" / "walk.txt"
+        await self.assert_refused(f"capture export walk {typed(path)}", "Cannot write")
+        await self.assert_refused(f"capture import {typed(path)}", "Cannot read")
+        path = Path(self.directory) / "empty.txt"
+        path.write_text("# nothing\n")
         await self.assert_refused(
-            f"capture export walk {self.directory}/no/x.txt", "Cannot write"
-        )
-        await self.assert_refused("capture import /nonexistent.txt", "Cannot read")
-        (Path(self.directory) / "empty.txt").write_text("# nothing\n")
-        await self.assert_refused(
-            f"capture import {self.directory}/empty.txt", "contains no packets"
+            f"capture import {typed(path)}", "contains no packets"
         )
 
     async def test_rename_and_delete(self):
@@ -444,7 +456,7 @@ class CaptureCommandTests(AppTestCase):
         await self.assert_refused("capture replay large", "at most 255 bytes")
         path = Path(self.directory) / "bare.txt"
         path.write_text("0102\n")
-        await self.run_command(f"capture import {path}")
+        await self.run_command(f"capture import {typed(path)}")
         await self.assert_refused("capture replay bare --tune", "has no radio settings")
         await self.run_command("capture replay bare")
         await self.idle()
@@ -562,7 +574,7 @@ class RecorderTests(AppTestCase):
         self.assertIn("0102", await self.run_command("capture show traffic-1"))
         path = Path(self.directory) / "backup.db"
         await self.run_command("radio xmit 0304")
-        await self.run_command(f"project export {path}")
+        await self.run_command(f"project export {typed(path)}")
         with closing(sqlite3.connect(path)) as database:
             count = database.execute("SELECT COUNT(*) FROM records").fetchone()[0]
         self.assertEqual(count, 2)

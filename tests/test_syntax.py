@@ -4,11 +4,12 @@ import inspect
 import re
 import shlex
 import unittest
+from pathlib import Path
 from types import UnionType
 from typing import get_args, get_origin
 
 from ctui import CommandNotFound, CommandValidationError, PathCompleter
-from support import AppTestCase
+from support import AppTestCase, typed
 
 from ctrfcat.component_help import OVERVIEWS
 from ctrfcat.core import PROJECT_CHANGES
@@ -319,7 +320,7 @@ class HelpTests(AppTestCase):
             # This needs hardware, and the next example starts the simulator.
             await self.run_command("dongle stop")
             return
-        line = line.replace("garage.json", f"{self.directory}/garage.json")
+        line = line.replace("garage.json", typed(Path(self.directory) / "garage.json"))
         await self.run_command(line.replace("--duration 30", "--duration 0.2"))
         if self.app.jobs.running and "listen" in line:
             self.handle.inject(b"\1\2\3\4")

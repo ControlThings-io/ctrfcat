@@ -3,9 +3,11 @@
 import asyncio
 import io
 import re
+import shlex
 import tempfile
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 from ctui.completion import CommandCompleter
@@ -31,6 +33,11 @@ def simulated(devices=(), **options):
             yield dongle, handle
         finally:
             dongle.close()
+
+
+def typed(path: Path) -> str:
+    """Return a path as a command needs it; ctui drops unquoted backslashes."""
+    return shlex.quote(str(path))
 
 
 def busy(device: type[Gate] | type[Sensor], period: float = 0.15):

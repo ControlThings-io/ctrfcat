@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from ctui import CommandError
-from support import AppTestCase, simulated
+from support import AppTestCase, simulated, typed
 
 from ctrfcat.options import Encoding
 from ctrfcat.profiles import (
@@ -229,11 +229,11 @@ class ConfigCommandTests(AppTestCase):
         """project configs exports, resets, and imports saved settings."""
         await self.start("radio set freq 433.92M", "radio config save garage")
         path = Path(self.directory) / "configs.json"
-        await self.run_command(f"project configs export {path}")
+        await self.run_command(f"project configs export {typed(path)}")
         self.assertIn("garage", path.read_text())
         await self.run_command("project reset configs confirm")
         self.assertNotIn("garage", await self.run_command("radio config list"))
-        await self.run_command(f"project configs import {path}")
+        await self.run_command(f"project configs import {typed(path)}")
         self.assertIn("garage", await self.run_command("radio config list"))
 
     async def test_configs_of_other_kinds(self):

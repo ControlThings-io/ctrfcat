@@ -338,7 +338,8 @@ Repeated frames, with pauses of 62 or more zeros between them
 `capture replay` transmits packets with their original timing. `--tune` first loads the
 settings they were received with, except for the output power. Exports are `.json` with
 everything, `.csv` for spreadsheets, or `.txt` with hex lines; `capture import` reads
-JSON and hex lines back.
+JSON and hex lines back. On Windows, type paths with forward slashes or put them in
+quotes, because commands drop unquoted backslashes.
 
 ## Decoding payloads
 

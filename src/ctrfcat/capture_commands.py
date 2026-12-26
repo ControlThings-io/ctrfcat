@@ -264,7 +264,8 @@ class CaptureCommands(RadioApp):
     async def capture_import(self, path: Path, name: NewCaptureName | None = None):
         """Read a capture from exported JSON, or from a file with hex lines."""
         try:
-            text = await asyncio.to_thread(path.read_text, "utf-8")
+            # Some editors start a file with a byte order mark, which -sig removes.
+            text = await asyncio.to_thread(path.read_text, "utf-8-sig")
         except (OSError, UnicodeDecodeError) as error:
             raise CommandError(f"Cannot read {path}: {error}") from error
         metadata, packets = import_text(text, time.time())
