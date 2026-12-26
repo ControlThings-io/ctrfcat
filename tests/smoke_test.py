@@ -33,7 +33,7 @@ def main():
             encoding="utf-8",
             env={**os.environ, "XDG_DATA_HOME": directory, "PYTHONUTF8": "1"},
         ).stdout
-        for text in ("radio set freq", "radio xmit", "--usb-id"):
+        for text in ("Usage: radio", "specan", "xmit", "Usage: dongle start"):
             assert text in result, text
         app = RfcatApp(data_dir=directory)
         commands = (
