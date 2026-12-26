@@ -24,9 +24,9 @@ Features in 0.1.0:
 - Workarounds for more than 40 defects in RfCat 2.0.1, each described in
   [RfCat issues](docs/RFCAT_ISSUES.md)
 
-**ctrfcat hasn't run on a real dongle yet.** All testing so far used a simulated
-dongle, which answers RfCat's own USB protocol. The
-[hardware checklist](docs/HARDWARE_CHECKLIST.md) says what to confirm first.
+ctrfcat was tested with two YARD Stick Ones on Linux. Hopping between two dongles is
+still unreliable: RfCat's firmware can lock up while it hops and transmits. Windows,
+macOS, and other dongles are untested. [Project status](docs/STATUS.md) has the details.
 
 ## Installation
 
@@ -91,6 +91,7 @@ radio set freq 433.92M
 modem set modulation ASK_OOK
 modem set drate 4.8k
 modem set syncmode CARRIER
+packet set pqt 0
 packet set flen 60
 radio listen
 ```
@@ -169,9 +170,10 @@ ID: `dongle start --usb-id 1d50:1234`. Ranges and power levels follow the chip a
 crystal that the firmware reports. CC1110, CC1111, CC2510, and CC2511 are supported.
 
 Starting doesn't change the radio's settings, and stopping leaves them in the dongle.
-`dongle reset` brings back the firmware's defaults. `dongle start --safe` sends
-nothing at first, to look at firmware that doesn't answer; `dongle codes` and
-`dongle log` show what it reported.
+`dongle reset` restarts the chip with the firmware's defaults, which takes a few
+seconds; if the dongle doesn't come back, plug it in again. When the firmware doesn't
+answer, `dongle start --safe` sends nothing at first, and `dongle reset --usb` often
+brings it back.
 
 ## Radio settings
 
@@ -243,8 +245,8 @@ They run in the background. You can change settings, transmit, or look at captur
 meanwhile, and what arrives is still shown and recorded. `radio stop` or F8 ends them.
 
 `radio recv` waits for a single packet until its `--timeout` or F8. `radio dump` shows
-packets until the channel is quiet. `radio adjust fsoffset` corrects the frequency by
-the error that the radio measured on the last packet.
+packets until the channel is quiet. `radio adjust fsoffset` waits for the next packet
+and corrects the frequency by the error that the radio measures on it.
 
 ## Unknown signals
 
@@ -292,7 +294,9 @@ binary digits. Completion offers recently received and sent packets.
 Transmitting starts at once, without a question. Only what would never end asks
 first: `radio xmit --repeat 65535`, `radio testtx` without `--count`, and the
 continuous carrier of `radio set mode tx`. In scripts, add `--confirm`. `radio stop`
-or F8 ends any transmission, and drops what was still waiting to be sent.
+or F8 ends any transmission, and drops what was still waiting to be sent. RfCat's
+firmware can't cut a single packet short, so at low data rates that takes until the
+packet has ended.
 
 Which frequencies, power levels, and duty cycles are allowed depends on where you are.
 Use an attenuator or a shielded box when in doubt.
@@ -393,8 +397,15 @@ memory peek 0xdf00 --bytecount 16
 ```
 
 AES runs in the radio. Keys stay out of the command history, saved settings, and
-captures. Hopping changes channels on the dongle's timer, in steps of
-`modem set chanspc` above `radio set freq`.
+captures. Set the key and the IV before the mode: after CFB, OFB, or CTR, the firmware
+takes another one only after `dongle reset`. Only CBC and CBC-MAC follow the standard,
+and other devices can't read what RfCat's firmware does in the other modes.
+
+Hopping changes channels on the dongle's timer, in steps of `modem set chanspc` above
+`radio set freq`. To let two dongles hop together, give both the same settings,
+`packet set flen 28`, and `hop set period 250`. Enter `hop sync` on one, then
+`hop set state SYNCINGMASTER` on the other. `hop get state` on the first shows SYNCHED
+once it has heard the other. After that, `hop xmit` works in both directions.
 
 `register get` explains each bit field. `register set`, `register setbits`, and
 `memory poke` write directly to the chip; a wrong address can stop the firmware until

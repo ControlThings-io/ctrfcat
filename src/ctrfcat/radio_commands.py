@@ -4,9 +4,9 @@ import rflib
 from ctui import Argument, CommandError, CommandResult, CompletionItem, command
 
 from ctrfcat.controls import SettingControls, setting_names
-from ctrfcat.dongle import Dongle
+from ctrfcat.dongle import Dongle, OffsetMeter
 from ctrfcat.formatting import plural
-from ctrfcat.jobs import STOP_KEY
+from ctrfcat.jobs import POLL, STOP_KEY
 from ctrfcat.options import (
     FREQUENCIES,
     AgcTarget,
@@ -26,11 +26,14 @@ from ctrfcat.units import (
     Byte,
     Frequency,
     Hertz,
+    Milliseconds,
     PreambleQuality,
     SignedHertz,
     SyncWord,
     format_frequency,
     format_hertz,
+    format_milliseconds,
+    format_seconds,
 )
 
 RadioSetting = setting_names("radio")
@@ -48,6 +51,10 @@ INTERMEDIATE = (
     ("117.1875k", "Narrowband filters, up to about 100 kHz"),
     ("140.625k", "RfCat's default"),
     ("281.25k", "TI's setting for 250 kBd"),
+)
+PACKET_WAITS = (
+    ("10000", "Ten seconds"),
+    ("60000", "A minute, for devices that rarely transmit"),
 )
 OFFSETS = (
     ("0", "No fine tuning"),
@@ -136,21 +143,41 @@ class RadioCommands(SettingControls):
         """Shift the frequency a little, to correct another radio's error."""
         return await self.change("fsoffset", offset)
 
-    @command(name="radio adjust fsoffset")
-    async def radio_adjust_fsoffset(self):
-        """Correct the frequency by the error measured on the last packet.
+    @command(
+        name="radio adjust fsoffset",
+        arguments={
+            "timeout": Argument(
+                "How long to wait for a packet",
+                completer=measured(Milliseconds, format_milliseconds, PACKET_WAITS),
+                flags=("--timeout",),
+            )
+        },
+    )
+    async def radio_adjust_fsoffset(self, timeout: Milliseconds = Milliseconds(10000)):
+        """Wait for a packet, and correct the frequency by the error measured on it.
 
-        The receiver measures it for FSK, GFSK, and MSK, not for ASK or OOK. Repeat
-        after another packet to come closer.
+        The receiver measures it for FSK, GFSK, and MSK, not for ASK or OOK. Use this
+        beside radio listen to see the packet. Repeat it to come closer.
         """
-
-        def adjust(dongle: Dongle, _value: None) -> None:
-            """Correct the offset, unless nothing was measured."""
-            if dongle.snapshot().modulation == rflib.MOD_ASK_OOK:
-                raise CommandError("The receiver measures no offset for ASK or OOK")
-            dongle.adjustFreqOffset(dongle.mhz)
-
-        return await self.change("fsoffset", None, adjust)
+        self.jobs.check()
+        radio = await self.operate(Dongle.snapshot)
+        dongle = self.connection.require()
+        if radio.modulation == rflib.MOD_ASK_OOK:
+            raise CommandError("The receiver measures no offset for ASK or OOK")
+        if dongle.mode == rflib.RFST_SIDLE:
+            raise CommandError("The radio is idle; use radio set mode rx first")
+        meter, error = OffsetMeter(dongle), None
+        with self.jobs.attend("Adjust", "adjust", duration=timeout / 1000) as job:
+            while error is None and not job.expired():
+                error = await self.connection.run(meter.measure, POLL)
+        if error is None:
+            waited = format_seconds(job.waited)
+            raise CommandError(f"No packet stood out from the noise within {waited}")
+        return await self.change(
+            "fsoffset",
+            error,
+            lambda dongle, error: dongle.adjustFreqOffset(dongle.mhz, error=error),
+        )
 
     # Power ---------------------------------------------------------------------
 
@@ -216,12 +243,14 @@ class RadioCommands(SettingControls):
         self,
         mode: CcaMode,
         absthresh: CarrierThreshold = CarrierThreshold("0"),
-        relthresh: CarrierRise = CarrierRise("1"),
+        relthresh: CarrierRise = CarrierRise("0"),
         magn: AgcTarget = AgcTarget("3"),
     ):
         """Set when the channel is clear to send, and what counts as a signal.
 
-        The thresholds also decide what modem set syncmode CARRIER receives.
+        The thresholds also decide what modem set syncmode CARRIER receives. Noise can
+        make a free channel look busy; --absthresh 3 prevents most of that, and
+        --relthresh makes it worse.
         """
         values = {
             "mode": mode.value,

@@ -88,6 +88,8 @@ class AppTestCase(unittest.IsolatedAsyncioTestCase):
         for name, value in (
             ("ctrfcat.dongle.READ_TIMEOUT", READ_TIMEOUT),
             ("ctrfcat.discovery.SimulatedDongle", self._simulator),
+            # Tests never touch dongles that are plugged into this computer.
+            ("usb.core.find", lambda **_options: []),
         ):
             patcher = patch(name, value)
             patcher.start()

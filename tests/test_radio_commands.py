@@ -1,12 +1,15 @@
 """Settings of the radio, modem, and packet groups, and the radio's state."""
 
+import asyncio
 import re
 import unittest
+from dataclasses import replace
 
 import rflib
 from support import AppTestCase
 
 from ctrfcat.settings import SETTINGS
+from ctrfcat.simulator import transmitted
 
 
 class SettingCommandTests(AppTestCase):
@@ -171,11 +174,18 @@ class SettingCommandTests(AppTestCase):
         )
 
     async def test_adjusting_the_offset(self):
-        """The measured error moves the offset, except where none is measured."""
-        await self.start("modem set modulation GFSK")
-        self.handle.memory[0xDF38] = 4
-        text = await self.run_command("radio adjust fsoffset")
-        self.assertRegex(text, r"^Frequency offset: 5\.859 kHz")
+        """A packet's error moves the offset, and radio listen shows the packet."""
+        await self.start("modem set modulation GFSK", "modem set drate 9600")
+        await self.assert_refused("radio adjust fsoffset --timeout 50", "No packet")
+        signal = transmitted(self.handle.radio, b"HALLO")
+        await self.run_command("radio listen")
+        adjusting = asyncio.create_task(self.run_command("radio adjust fsoffset"))
+        await asyncio.sleep(0.05)
+        self.handle.air(replace(signal, freq=signal.freq + 6e3))
+        self.assertRegex(await adjusting, r"^Frequency offset: 5\.859 kHz")
+        await self.until("HALLO")
+        await self.run_all("radio stop", "radio set mode idle")
+        await self.assert_refused("radio adjust fsoffset", "idle")
         await self.run_command("modem set modulation ook")
         await self.assert_refused("radio adjust fsoffset", "no offset for ASK or OOK")
 

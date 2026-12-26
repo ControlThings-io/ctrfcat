@@ -119,32 +119,38 @@ class TransmitTests(AppTestCase):
         await self.run_command("radio stop")
         self.assertRegex(self.shown, r"Transmit ended: stopped \(\d+ packets")
 
-    async def test_stopping_a_long_transmission(self):
-        """radio stop interrupts a frame that is on the air."""
+    async def test_stopping_during_a_packet(self):
+        """The user learns why it takes longer, and the packet ends by itself."""
         await self.start("modem set drate 1200", "packet set flen")
         sending = await self.begin_xmit(bytes(255))
         self.assertIn("transmitting", self.app.describe_state())
         self.assertEqual(await self.run_command("radio stop"), "")
-        self.assertEqual(await sending, "Transmission stopped before it was complete")
-        self.assertEqual(self.handle.sent, [])
+        self.assertRegex(self.shown, r"The packet on the air ends in 1\.\d s")
+        self.assertIn("255 bytes in", await sending)
+        self.assertEqual((len(self.handle.sent), self.handle.hung), (1, False))
         self.assertIn("Frequency", await self.run_command("radio get freq"))
 
-    async def test_a_reset_does_not_wait_for_a_long_transmission(self):
-        """It ends the packet first, as every way to let go of the dongle does."""
-        await self.start("modem set drate 1200", "packet set flen")
-        sending = await self.begin_xmit(bytes(255))
-        self.assertIn("RESET", await self.run_command("dongle reset"))
-        self.assertIn("stopped before it was complete", await sending)
+    async def test_letting_go_of_the_dongle_during_a_packet(self):
+        """The packet ends first, and is recorded."""
+        await self.start()
+        for text in ("dongle reset", "dongle stop"):
+            with self.subTest(command=text):
+                await self.run_all("modem set drate 1200", "packet set flen")
+                handle, sending = self.handle, await self.begin_xmit(bytes(255))
+                self.assertIn("YARD Stick One", await self.run_command(text))
+                self.assertIn("255 bytes in", await sending)
+                self.assertEqual((len(handle.sent), handle.hung), (1, False))
 
-    async def test_a_packet_that_cannot_be_interrupted(self):
-        """The user learns why it takes longer, and the packet ends by itself."""
-        await self.start("modem set drate 1200", "packet set flen")
-        sending = await self.begin_xmit(bytes(255))
-        with patch.object(Dongle, "ep0Poke", side_effect=CommandError("no answer")):
-            await self.run_command("radio stop")
-        self.assertIn("The packet cannot be interrupted: no answer", self.shown)
-        self.assertIn("Transmission stopped", await sending)
-        self.assertEqual(len(self.handle.sent), 1)
+    async def test_a_raw_packet_does_not_endanger_the_firmware(self):
+        """dongle send may give up on a packet before it has ended."""
+        await self.start("modem set drate 1200", "packet set flen 100")
+        frame = f"640000000000{'55' * 100}"
+        await self.assert_refused(
+            f"dongle send NIC NIC_XMIT {frame} --wait 50", "did not answer in time"
+        )
+        self.assertTrue(self.handle.transmitting)
+        await self.run_command("dongle stop")
+        self.assertEqual((len(self.handle.sent), self.handle.hung), (1, False))
 
     async def test_stopping_drops_what_waits(self):
         """A packet that waits for another one to end is not sent after a stop."""
@@ -154,12 +160,12 @@ class TransmitTests(AppTestCase):
         waiting = asyncio.create_task(self.run_command("radio xmit 02"))
         await self.run_command("radio xmit 03 --repeat 2 --gap 5")
         self.assertEqual(await self.run_command("radio stop"), "")
-        self.assertIn("stopped before it was complete", await sending)
+        self.assertIn("255 bytes in", await sending)
         self.assertIn("stopped before it began", await waiting)
         await self.until(r"Transmit ended: stopped \(0 packets")
-        self.assertEqual(self.handle.sent, [])
+        self.assertEqual(len(self.handle.sent), 1)
         await self.run_command("radio xmit 04")
-        self.assertEqual(self.sent_bytes(), [b"\4"])
+        self.assertEqual(self.sent_bytes(), [bytes(255), b"\4"])
 
     async def test_testtx(self):
         """The test packet repeats at an interval, and without a count asks."""

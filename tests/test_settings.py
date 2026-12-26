@@ -166,6 +166,9 @@ class AdviceTests(unittest.TestCase):
         self.assert_advice(
             "FEC only works", fec=True, len={"mode": "variable", "bytes": 9}
         )
+        self.assert_advice(
+            "only what follows 8", syncmode=options.SyncMode("CARRIER"), pqt=2
+        )
         self.assert_advice("DC filter", dcfilter=False, drate=250e3)
         self.assert_advice("receive filter passes", deviatn=100e3, chanbw=60e3)
 

@@ -14,25 +14,37 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import dropwhile, takewhile
+from statistics import median
 
 import rflib
 import usb
 from ctui import CommandError
 
+from ctrfcat.hopping import Hopping
 from ctrfcat.options import power_levels
 from ctrfcat.payloads import ascii_view
-from ctrfcat.settings import RadioSettings, check_range
+from ctrfcat.settings import RadioSettings, check_range, rssi_dbm, signed
 
 DEFAULT_MHZ = 24
+# A signal is at least this much louder than the channel without it, in dB.
+CONTRAST = 10
+# Measurements to take after a packet, to see the channel without it.
+AFTERWARDS = 10
 PACKET_SIZE = 64
 # A multiple of the packet size. rflib asks for 500 bytes, which overflows when a
 # large received block fills eight packets.
 READ_SIZE = 512
 READ_TIMEOUT = 100
 PING_TIMEOUT = 500
-# Seconds until aborting a packet gives up, and between two attempts.
-ABORT_TIMEOUT = 1
-ABORT_INTERVAL = 0.02
+# Seconds that a packet may take beyond twice its calculated time.
+AIR_MARGIN = 3
+# The largest part of a long frame that waits in the firmware's two buffers.
+LONG_BUFFERS = 2 * rflib.RF_MAX_TX_CHUNK
+# Length, repeat count, and offset precede the data of a packet.
+XMIT_HEADER = 6
+# Watchdog control: enabled, resetting the chip in one second.
+X_WDCTL, WATCHDOG = 0xDFC9, 0x08
 MAX_ERRORS = 10
 # The firmware never sends more in one message, so a larger length means that the
 # stream lost its place.
@@ -49,13 +61,11 @@ TRANSMIT_ERRORS = {
 }
 # Debug code left behind when the radio never entered transmit mode.
 NEVER_TRANSMITTED = 0x13
-TIMER_DIVIDERS = (64, 128, 256, 1024)
-# Hopping states in which the firmware sends packets queued with FHSSxmit.
-SENDING_STATES = (
-    rflib.FHSS_STATE_SYNCHED,
-    rflib.FHSS_STATE_SYNC_MASTER,
-    rflib.FHSS_STATE_SYNCINGMASTER,
-)
+# AES modes that work on 32 bits at a time, and the bits that turn AES on.
+STREAM_MODES = (rflib.ENCCS_MODE_CFB, rflib.ENCCS_MODE_OFB, rflib.ENCCS_MODE_CTR)
+AES_MODE, AES_ON = 0xF0, 0x0A
+# Bit of PKTSTATUS that is set from the sync word to the end of a packet.
+SYNC_FOUND = 0x08
 
 
 @dataclass(frozen=True)
@@ -93,7 +103,7 @@ def is_timeout(error: Exception) -> bool:
     )
 
 
-class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
+class Dongle(Hopping):  # pylint: disable=too-many-public-methods
     """One claimed dongle.
 
     handle is a pyusb legacy DeviceHandle, or a simulator with the same methods.
@@ -125,14 +135,17 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self.lost = ""
         self.log: deque[tuple[float, str]] = deque(maxlen=200)
         self.stop_sending = threading.Event()
-        self._sending = False
-        self._on_air = False
-        self._hop_index = 0
+        # Milliseconds to wait for each piece while a long frame is being sent.
+        self._long_wait = 0
+        # When the packet on the air began, and how long it should take.
+        self._on_air: tuple[float, float] | None = None
+        self.streamed = False
+        # Packets that arrived so far.
+        self.arrived = 0
         self.blocksize = 0
         self.settings: RadioSettings | None = None
         self.before_lowball: RadioSettings | None = None
         self.amplifier: int | None = None
-        self.hopping = False
         self._last_radiocfg = b""
         try:
             super().__init__(safemode=safemode)
@@ -165,7 +178,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         if not any(self.answers() for _ in range(3)):
             raise CommandError(
                 "The dongle does not answer. Unplug it and plug it in again, or "
-                "inspect it with dongle start --safe"
+                "use dongle start --safe and dongle reset --usb"
             )
         if self.recvAll(rflib.APP_SPECAN, 1):
             # A previous program ended without stopping the spectrum analyzer.
@@ -173,6 +186,9 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self.chipnum = self.getPartNum()
         self.chipstr = rflib.CHIPS.get(self.chipnum, f"chip {self.chipnum:#04x}")
         self.check_hopping()
+        self.streamed = self.getAESmode()[0][0] & AES_MODE in STREAM_MODES
+        # A previous program may have left this on, and the firmware cannot tell.
+        self.send(rflib.APP_NIC, rflib.NIC_SET_RECV_LARGE, bytes(2))
         self.setRfMode(self._rfmode)
 
     def answers(self) -> bool:
@@ -232,33 +248,48 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         with self._mail:
             queue = self._mailbox.setdefault((app, cmd), deque(maxlen=QUEUE_LIMIT))
             queue.append((payload, now))
+            self.arrived += (app, cmd) == (rflib.APP_NIC, rflib.NIC_RECV)
             self._mail.notify_all()
 
-    def abort(self) -> None:
-        """End the transmission in progress; any thread may call this.
+    # The firmware sends a packet from inside its command handler. A command that
+    # arrives meanwhile makes the handler start over, nested, until the chip crashes.
+    # It has no request that ends a packet: the one that writes memory over endpoint 0
+    # never writes anything. So every command waits until the packet has ended.
 
-        The firmware sends a packet from inside its command handler. An ordinary
-        command that arrives meanwhile makes the handler start over, nested, until
-        its stack overflows. It handles control requests like this one safely.
+    def abort(self) -> float:
+        """Send nothing more, and return for how long the radio still transmits.
+
+        Any thread may call this. A long frame ends early, but a packet that is on
+        the air cannot be interrupted.
         """
         self.stop_sending.set()
-        self._end_packet(lambda: not self._on_air)
+        packet = self._on_air
+        return max(sum(packet) - time.monotonic(), 0) if packet else 0
 
-    def _silence(self) -> None:
-        """End a packet that nobody waits for, so that commands are safe again."""
+    @property
+    def patience(self) -> float:
+        """Return the seconds until the packet on the air must have ended."""
+        packet = self._on_air
+        if not packet:
+            return 0
+        started, airtime = packet
+        return max(started + 2 * airtime + AIR_MARGIN - time.monotonic(), 0)
+
+    def _settle(self) -> None:
+        """Wait for the end of a packet whose answer nobody has taken yet."""
         address = rflib.APP_NIC, rflib.NIC_XMIT
-        with suppress(CommandError):
-            self._end_packet(lambda: bool(self.recvAll(*address)))
-
-    def _end_packet(self, ended: Callable[[], bool]) -> None:
-        """Make the radio leave transmit mode, until ended returns true.
-
-        A request that overtakes the packet has no effect, so one is not enough.
-        """
-        deadline = time.monotonic() + ABORT_TIMEOUT
-        while not ended() and time.monotonic() < deadline:
-            self.ep0Poke(rflib.X_RFST, bytes([rflib.RFST_SIDLE]))
-            time.sleep(ABORT_INTERVAL)
+        with self._mail:
+            while self._on_air:
+                if self._mailbox.get(address):
+                    self._mailbox[address].popleft()
+                    self._on_air = None
+                    return
+                if self.lost or self._interrupted:
+                    raise DongleLost(self.lost or "The dongle is being stopped")
+                if not (remaining := self.patience):
+                    self._on_air = None
+                    return
+                self._mail.wait(remaining)
 
     def interrupt(self) -> None:
         """Make calls that are waiting for the dongle fail now, before close."""
@@ -309,13 +340,21 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
     def send(self, app, cmd, buf, wait=rflib.USB_TX_WAIT):
         """Send one command and return its (reply, timestamp).
 
-        A late reply to an earlier command that timed out is discarded first; with
-        rflib it would be taken for the answer to every following command.
+        A packet that is still on the air has to end first. A late reply to an
+        earlier command that timed out is discarded; with rflib it would be taken for
+        the answer to every following command.
         """
-        if self._sending and self.stop_sending.is_set():
+        if self._long_wait and self.stop_sending.is_set():
             raise TransmissionStopped("Transmission stopped before it was complete")
         if len(buf) > MAX_COMMAND:
             raise CommandError(f"A dongle command holds at most {MAX_COMMAND} bytes")
+        self._guard_aes(app, cmd, bytes(buf))
+        self._settle()
+        wait = max(wait, self._long_wait)
+        airtime = None
+        if (app, cmd) == (rflib.APP_NIC, rflib.NIC_XMIT):
+            radio = self.settings or self.snapshot()
+            airtime = radio.airtime(max(len(buf) - XMIT_HEADER, 0))
         self.recvAll(app, cmd)
         message = struct.pack("<BBH", app, cmd, len(buf)) + bytes(buf)
         deadline = time.monotonic() + wait / 1000
@@ -325,7 +364,27 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
                 self._do.bulkWrite(5, message[start : start + PACKET_SIZE], timeout)
             except usb.USBError as error:
                 raise self.explain(error) from error
-        return self.recv(app, cmd, wait)
+        if airtime is None:
+            return self.recv(app, cmd, wait)
+        self._on_air = time.monotonic(), airtime
+        reply = self.recv(app, cmd, wait)
+        self._on_air = None
+        return reply
+
+    def _guard_aes(self, app: int, cmd: int, data: bytes) -> None:
+        """Refuse to load a key or IV when that would stop the firmware.
+
+        It happens after a packet in one of the stream modes, until the chip restarts.
+        """
+        if app != rflib.APP_NIC:
+            return
+        if cmd == rflib.NIC_SET_AES_MODE and data and data[0] & AES_ON:
+            self.streamed |= data[0] & AES_MODE in STREAM_MODES
+        elif cmd in (rflib.NIC_SET_AES_KEY, rflib.NIC_SET_AES_IV) and self.streamed:
+            raise CommandError(
+                "After CFB, OFB, or CTR was on, loading a key or IV hangs RfCat's "
+                "firmware. Use dongle reset, and set key and IV before the mode"
+            )
 
     def explain(self, error: usb.USBError) -> CommandError:
         """Return a user-facing error for a failed USB transfer."""
@@ -353,8 +412,8 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
     def close(self, idle: bool = True) -> None:
         """Stop the radio and the reader thread, then release the dongle.
 
-        idle leaves the radio silent, as RfCat does on exit. Closing twice, or
-        after the dongle was lost, is harmless.
+        idle leaves the radio silent, as RfCat does on exit, once a packet on the
+        air has ended. Closing twice, or after the dongle was lost, is harmless.
         """
         if self._closed:
             return
@@ -362,6 +421,11 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         self._interrupted = False
         if idle and go and go.is_set() and not (self.lost or self._safemode):
             with suppress(CommandError):
+                if self._long_wait:
+                    self._cut_long_frame()
+                # A hopping dongle would go on by itself, and a master would transmit.
+                alone = struct.pack("<I", rflib.FHSS_STATE_NONHOPPING)
+                self.send(rflib.APP_NIC, rflib.FHSS_SET_STATE, alone, 1000)
                 mode = bytes([rflib.RFST_SIDLE])
                 self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_RFMODE, mode, 1000)
         self._closed = True
@@ -373,6 +437,14 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         with suppress(usb.USBError):
             self._handle.releaseInterface()
         self._handle.finalize()
+
+    def RESET(self):
+        """Restart the chip with its watchdog.
+
+        The firmware's own command, and the one on endpoint 0, set the watchdog's
+        interval but do not enable it, so nothing happens.
+        """
+        self.poke(X_WDCTL, bytes([WATCHDOG]))
 
     def getPartNum(self):
         """Return the chip's part number; rflib prints and returns -1 on failure."""
@@ -386,6 +458,27 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         mhz = self.mhz or DEFAULT_MHZ
         self.settings = RadioSettings(self.getRadioConfig(), mhz, self.blocksize)
         return self.settings
+
+    def strobeModeReturn(self, marcstate=None):
+        """Return to the current mode, and forget a packet that was cut off.
+
+        The firmware would put its beginning in front of the next packet.
+        """
+        if self._rfmode == rflib.RFST_SRX:
+            self._restart_receiver()
+        else:
+            super().strobeModeReturn(marcstate)
+
+    def _restart_receiver(self) -> None:
+        """Receive with empty buffers, which the firmware does only after idle mode.
+
+        It also changes what happens after a packet, so that is written back.
+        """
+        after = self.peek(rflib.MCSM1)
+        for mode in (rflib.RFST_SIDLE, rflib.RFST_SRX):
+            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_RFMODE, bytes([mode]))
+        if after[0] & 0x0F != 0x0F:
+            self.poke(rflib.MCSM1, after)
 
     def flush(self) -> None:
         """Forget received packets that nobody read yet."""
@@ -471,13 +564,14 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         steps = max(-128, min(127, round(if_off * 2**14 / (mhz * 1e6))))
         super().setFsOffset(steps & 0xFF, mhz, radiocfg)
 
-    def adjustFreqOffset(self, mhz=24, radiocfg=None):
-        """Add the last packet's measured error to the current offset.
+    def adjustFreqOffset(self, mhz=24, radiocfg=None, error=0):
+        """Add an error in Hz that an OffsetMeter measured to the current offset.
 
-        rflib adds up measurements from zero and ignores an offset set by hand.
+        rflib reads the error itself, but when a packet has arrived, the receiver
+        already measures noise again. It also adds up its values from zero and
+        ignores an offset set by hand.
         """
-        radio = self.snapshot()
-        self.setFsOffset(radio.fsoffset + radio.freqest, mhz)
+        self.setFsOffset(self.snapshot().fsoffset + error, mhz)
 
     def getAmpMode(self):
         """Return the amplifier mode, and remember it for saved settings."""
@@ -623,12 +717,13 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         guarded = radio.cca["mode"] != 0
         if guarded:
             self.clearDebugCodes()
+        elif self.mode == rflib.RFST_SRX and self.peek(rflib.PKTSTATUS)[0] & SYNC_FOUND:
+            # This cuts off a packet that is arriving; the next one is the answer.
+            self._restart_receiver()
         if len(data) > rflib.RF_MAX_TX_BLOCK:
             self.RFxmitLong(data)
         else:
             self._transmit_packet(data, radio.airtime(len(data)))
-        if self.stop_sending.is_set():
-            raise TransmissionStopped("Transmission stopped before it was complete")
         if guarded and tuple(self.getDebugCodes())[1:] == (NEVER_TRANSMITTED,):
             raise CommandError(
                 "The channel was busy, so the radio did not transmit. Use radio set "
@@ -636,30 +731,21 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
             )
 
     def _transmit_packet(self, data: bytes, airtime: float) -> None:
-        """Send up to 255 bytes; leave the radio able to take commands on failure."""
+        """Send up to 255 bytes, and wait until they are on the air completely."""
+        if self.stop_sending.is_set():
+            raise TransmissionStopped("Transmission stopped before it began")
         started = time.time()
         frame = struct.pack("<HHH", len(data), 0, 0) + data
-        # From here on abort interrupts the packet, so nothing falls between the two.
-        self._on_air = True
+        wait = int((2 * airtime + AIR_MARGIN) * 1000)
         try:
-            if self.stop_sending.is_set():
-                return
-            self.send(rflib.APP_NIC, rflib.NIC_XMIT, frame, int(airtime * 2000) + 3000)
+            self.send(rflib.APP_NIC, rflib.NIC_XMIT, frame, wait)
         except DongleTimeout as error:
-            if self._logged(started, "FHSSxmit"):
+            if self._logged(started, "use FHSSxmit"):
+                self._on_air = None
                 raise CommandError(
                     "The radio is in a hopping mode; use hop xmit, or hop stop"
                 ) from error
-            self._silence()
             raise
-        except DongleLost:
-            if not self.lost:
-                self._silence()
-            raise
-        finally:
-            self._on_air = False
-        if self.stop_sending.is_set():
-            self.setRfMode(self._rfmode)
 
     def RFxmitLong(self, data, doencoding=True):
         """Raise on failure, and restore packet settings that the firmware changes.
@@ -673,124 +759,73 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
                 f"One transmission holds at most {rflib.RF_MAX_TX_LONG} bytes"
             )
         before = self.snapshot()
-        self._sending = True
+        airtime = before.airtime(LONG_BUFFERS)
+        self._long_wait = int((2 * airtime + AIR_MARGIN) * 1000)
         try:
             code = super().RFxmitLong(data, doencoding) & 0xFF
+        except TransmissionStopped:
+            self._cut_long_frame()
+            raise
         finally:
-            self._sending = False
-            if self.stop_sending.is_set():
-                # Leave transmit mode, then let the firmware end its long frame.
-                self.setRfMode(self._rfmode)
-                self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, b"\0")
-            self.setRFRegister(rflib.PKTLEN, before["PKTLEN"])
-            self.setRFRegister(rflib.PKTCTRL0, before["PKTCTRL0"])
+            # After interrupt, close ends the frame instead.
+            if not self._interrupted:
+                self._long_wait = 0
+                self.setRFRegister(rflib.PKTLEN, before["PKTLEN"])
+                self.setRFRegister(rflib.PKTCTRL0, before["PKTCTRL0"])
         if code:
             reason = TRANSMIT_ERRORS.get(code, f"code {code:#04x}")
             raise CommandError(f"The transmission failed: {reason}")
         return code
 
-    # Frequency hopping -------------------------------------------------------
+    def _cut_long_frame(self) -> None:
+        """Leave transmit mode, then let the firmware clean up after its frame.
 
-    def load_channels(self, channels: list[int]) -> int:
-        """Load a hop list, repeated to fill the table; return the table length.
-
-        The firmware always steps through the same number of entries, so rflib's
-        setChannels alone would leave old channels behind a shorter list.
+        Commands are safe between the pieces of a long frame. Setting the mode is
+        not enough, because the firmware does nothing if it has that mode already.
         """
-        hops = self.getMACdata()[4]
-        repeats = -(-hops // len(channels))
-        table = (channels * repeats)[: max(hops, len(channels))]
-        self.setChannels(table[:255])
-        self._hop_index = 0
-        return hops
+        wait, self._long_wait = self._long_wait, 0
+        idle = struct.pack("<HB", rflib.X_RFST, rflib.RFST_SIDLE)
+        self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_POKE, idle, wait)
+        self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, b"\0", wait)
 
-    def check_hopping(self) -> bool:
-        """Return whether the hop timer runs, and keep the answer in hopping."""
-        self.hopping = bool(self.peek(rflib.X_T2CTL)[0] & 0x10)
-        return self.hopping
 
-    def nextChannel(self):
-        """Tune to the next channel of the hop list, which is returned.
+class OffsetMeter:  # pylint: disable=too-few-public-methods
+    """Measures by how much the frequency of received packets is off.
 
-        The firmware looks up the channel it found as if it were a position, so it
-        tunes to another channel than it reports, and it does not stop at the end
-        of the list.
+    The receiver's estimate is only right while it receives a signal. So this keeps
+    reading it, and chooses what belongs to a packet once that has arrived.
+    """
+
+    def __init__(self, dongle: Dongle):
+        """Wait for packets that arrive from now on."""
+        self.arrived = dongle.arrived
+        self.samples: deque[tuple[float, int]] = deque(maxlen=5000)
+
+    def _sample(self, dongle: Dongle) -> None:
+        """Read the level and the estimate at the same moment."""
+        estimate, _, level = dongle.peek(rflib.FREQEST, 3)
+        self.samples.append((rssi_dbm(level), signed(estimate)))
+
+    def measure(self, dongle: Dongle, seconds: float) -> float | None:
+        """Return the error of a packet in Hz, or None if there was none in time.
+
+        Packets that are not louder than the channel without them are noise.
         """
-        channels, _ = self.getChannels()
-        self._hop_index = (self._hop_index + 1) % len(channels)
-        return self.changeChannel(channels[self._hop_index])
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self._sample(dongle)
+            if dongle.arrived == self.arrived:
+                continue
+            for _ in range(AFTERWARDS):
+                self._sample(dongle)
+            self.arrived = dongle.arrived
+            if packet := self._packet():
+                return median(packet) * dongle.mhz * 1e6 / 2**14
+        return None
 
-    def mac_SyncCell(self, CellID=0):
-        """Wait on one hop channel, and start hopping when a packet arrives.
-
-        The firmware's own command first searches for a quiet channel, during which
-        it does not answer on USB and may never end. It stores CellID without using
-        it.
-        """
-        if CellID:
-            raise CommandError("RfCat's firmware does not evaluate cell IDs")
-        channels, _ = self.getChannels()
-        self.changeChannel(channels[self.getMACdata()[5] % len(channels)])
-        return self.setFHSSstate(rflib.FHSS_STATE_SYNCHING)
-
-    def FHSSxmit(self, data):
-        """Queue one packet for the next hop, or explain why it cannot be sent.
-
-        The firmware answers every request in the same way, sends nothing unless
-        it is hopping in one of three states, and corrupts variable-length packets.
-        """
-        if len(data) > rflib.RF_MAX_TX_CHUNK:
-            raise CommandError(
-                f"A packet sent while hopping holds at most {rflib.RF_MAX_TX_CHUNK} "
-                "bytes"
-            )
-        if self.getMACdata()[0] not in SENDING_STATES or not self.check_hopping():
-            raise CommandError(
-                "The radio is not hopping in a state that transmits. Use hop set "
-                "state SYNCHED first"
-            )
-        if self.snapshot().variable:
-            raise CommandError(
-                "The firmware corrupts variable-length packets while hopping. Use "
-                "packet set flen, and start the data with its length byte"
-            )
-        started = time.time()
-        reply = super().FHSSxmit(data)
-        if self._logged(started, "still waiting"):
-            raise CommandError("Two packets are already waiting for the next hops")
-        return reply
-
-    def hop_period(self) -> float:
-        """Return the time spent on each channel, in milliseconds."""
-        speed = self.peek(rflib.X_CLKCON)[0] >> 3 & 7
-        divider = TIMER_DIVIDERS[self.peek(rflib.X_T2CTL)[0] & 3]
-        # The chip reads zero as 256.
-        period = self.peek(rflib.X_T2PR)[0] or 256
-        ticks = 256 * self.getMACdata()[1] * period * divider
-        return ticks * 2**speed / (self.mhz * 1000)
-
-    def setMACperiod(self, dwell_ms, mhz=24):
-        """Set the time per channel as closely as the timer allows.
-
-        rflib 2.0.1 turns every whole number below 1536 into about a second, and
-        prints its calculation. Short periods are coarse, so read the result with
-        hop_period.
-        """
-        cycles = max(1, self.getMACdata()[1])
-        wanted = dwell_ms * mhz * 1000 / (256 * cycles)
-        speed, index, period = min(
-            (
-                (speed, index, period)
-                for speed in range(8)
-                for index in range(4)
-                for period in range(1, 256)
-            ),
-            key=lambda item: abs(
-                item[2] * TIMER_DIVIDERS[item[1]] * 2 ** item[0] - wanted
-            ),
-        )
-        control = self.peek(rflib.X_T2CTL)[0] & 0xFC | index
-        clock = self.peek(rflib.X_CLKCON)[0] & 0xC7 | speed << 3
-        self.poke(rflib.X_T2PR, bytes([period]))
-        self.poke(rflib.X_T2CTL, bytes([control]))
-        self.poke(rflib.X_CLKCON, bytes([clock]))
+    def _packet(self) -> list[int]:
+        """Return the estimates from the last signal; nothing if all is noise."""
+        levels = [level for level, _ in self.samples]
+        loud = min(median(levels), median(levels[-AFTERWARDS:])) + CONTRAST
+        latest = dropwhile(lambda sample: sample[0] < loud, reversed(self.samples))
+        return [value for _, value in takewhile(lambda item: item[0] >= loud, latest)]

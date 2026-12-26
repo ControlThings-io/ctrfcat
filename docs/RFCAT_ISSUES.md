@@ -18,9 +18,10 @@ commit `0618051`.
   otherwise, `tests/test_rfcat_issues.py` demonstrates it by running the unmodified
   library against ctrfcat's simulated dongle. The same tests ran against both
   versions.
-- **Firmware issues (F)** come from reading the C source. **None of them has been
-  reproduced on hardware**, and dongles may carry older firmware than this source.
-  Confirm them on a dongle before changing or reporting anything.
+- **Firmware issues (F)** come from reading the C source. The overview says which ones
+  two YARD Stick Ones with build `r0606` have shown. The others have not been
+  reproduced, and dongles may carry other firmware than this source. Confirm them on a
+  dongle before changing or reporting anything.
 - The list has not been compared with upstream's issue tracker.
 
 *Impact* is high when normal use can hang the dongle or the program, or silently
@@ -79,30 +80,36 @@ cosmetic or rare.
 
 ### Firmware
 
-| ID | Issue | Impact |
-| --- | --- | --- |
-| [F01](#f01) | The repeat count of a transmission is ignored | High |
-| [F02](#f02) | A blocked transmission is reported as sent | High |
-| [F03](#f03) | A command during a packet restarts the packet, nested | High |
-| [F04](#f04) | Waiting for a radio state has no time limit | High |
-| [F05](#f05) | A long transmission leaves packet settings changed | High |
-| [F06](#f06) | `CMD_POKE_REG` writes nothing | Low |
-| [F07](#f07) | `FHSS_SET_MAC_DATA` copies from a wrong address | High |
-| [F08](#f08) | The length of the hop sequence cannot be changed | Medium |
-| [F09](#f09) | The next hop channel is looked up twice | Medium |
-| [F10](#f10) | `FHSS_XMIT` answers alike whether or not it sends | Medium |
-| [F11](#f11) | Hopping corrupts variable-length packets | High |
-| [F12](#f12) | Starting synchronization can hang the dongle | High |
-| [F13](#f13) | Only the low byte of the hop threshold is stored | Low |
-| [F14](#f14) | A sweep leaves six registers changed | Medium |
-| [F15](#f15) | Leaving large-block mode leaves the radio idle | Medium |
-| [F16](#f16) | Received status bytes are dropped | Medium |
-| [F17](#f17) | Blocks of 513 to 516 bytes do not fit | Low |
-| [F18](#f18) | Host and firmware disagree about endless repeats | Low |
-| [F19](#f19) | The beacon reads past its buffer | Low |
-| [F20](#f20) | The hop timer handles USB inside an interrupt | Unknown |
-| [F21](#f21) | `ep0GetAddr` returns flash memory | Low |
-| [F22](#f22) | Dongles share their USB serial number | Medium |
+| ID | Issue | Impact | r0606 |
+| --- | --- | --- | --- |
+| [F01](#f01) | The repeat count of a transmission is ignored | High | yes |
+| [F02](#f02) | A blocked transmission is reported as sent | High | yes |
+| [F03](#f03) | A command during a packet restarts the packet, nested | High | yes |
+| [F04](#f04) | Waiting for a radio state has no time limit | High | not tried |
+| [F05](#f05) | A long transmission leaves packet settings changed | High | yes |
+| [F06](#f06) | `CMD_POKE_REG` writes nothing | Low | yes |
+| [F07](#f07) | `FHSS_SET_MAC_DATA` copies from a wrong address | High | not tried |
+| [F08](#f08) | The length of the hop sequence cannot be changed | Medium | yes |
+| [F09](#f09) | The next hop channel is looked up twice | Medium | yes |
+| [F10](#f10) | `FHSS_XMIT` answers alike whether or not it sends | Medium | yes |
+| [F11](#f11) | Hopping corrupts variable-length packets | High | not tried |
+| [F12](#f12) | Starting synchronization can hang the dongle | High | not tried |
+| [F13](#f13) | Only the low byte of the hop threshold is stored | Low | yes |
+| [F14](#f14) | A sweep leaves six registers changed | Medium | yes |
+| [F15](#f15) | Leaving large-block mode leaves the radio idle | Medium | yes |
+| [F16](#f16) | Received status bytes are dropped | Medium | yes |
+| [F17](#f17) | Blocks of 513 to 516 bytes do not fit | Low | not tried |
+| [F18](#f18) | Host and firmware disagree about endless repeats | Low | not tried |
+| [F19](#f19) | The beacon reads past its buffer | Low | not tried |
+| [F20](#f20) | The hop timer handles USB inside an interrupt | High | yes |
+| [F21](#f21) | `ep0GetAddr` returns flash memory | Low | yes |
+| [F22](#f22) | Dongles share their USB serial number | Medium | yes |
+| [F23](#f23) | Memory cannot be written over endpoint 0 | Medium | yes |
+| [F24](#f24) | The reset commands do not reset | High | yes |
+| [F25](#f25) | A new key or IV after a stream mode hangs the dongle | High | yes |
+| [F26](#f26) | Only CBC encrypts correctly | High | yes |
+| [F27](#f27) | An interrupted reception spoils the next packet | Medium | yes |
+| [F28](#f28) | A dongle that joins a hopping network does not stay in step | High | yes |
 
 ## Suggestions for a fork or for reports
 
@@ -112,9 +119,10 @@ cosmetic or rare.
 2. **A library that can be embedded** needs L01 to L05: raise instead of retrying,
    exiting, or printing, and add `close()`. ctrfcat's `src/ctrfcat/dongle.py` is a
    working example with one reader thread instead of three threads.
-3. **Firmware fixes** need new firmware on every dongle. F03 and F04 matter most,
-   since they can hang it; F01, F02, and F05 come next, since they affect every
-   transmission; F07 to F13 decide whether hopping is usable at all.
+3. **Firmware fixes** need new firmware on every dongle. F03, F04, and F25 matter most,
+   since they can hang it until it is plugged in again, and F24, since a working reset
+   would make that harmless; F01, F02, and F05 come next, since they affect every
+   transmission; F08, F20, and F28 decide whether hopping is usable at all.
 4. **Features worth adding** to the firmware: RSSI, LQI, and the frequency error of
    each received packet (F16), and a command that sets the hop sequence length (F08).
 
@@ -311,7 +319,10 @@ setEnableCCA`, fixed on `master`
 starts from the last configuration it happened to read.
 
 - Fix: release `master`'s correction, and read the configuration first.
-- ctrfcat: `Dongle.setEnableCCA` does both.
+- ctrfcat: `Dongle.setEnableCCA` does both. With the library's default of 1, noise
+  then made a free channel look busy in about every fourth test with a YARD Stick One,
+  with 0 in 6 to 14 of 100, and with `--absthresh 3` in at most 1 of 100. So
+  `radio set cca` uses 0 for `relthresh`, which is what RfCat did in effect.
 
 #### L17
 
@@ -343,8 +354,16 @@ adjustFreqOffset`
 The library adds up measurements in its own counter, which starts at zero. An offset
 that was set by hand or restored is replaced instead of corrected.
 
-- Fix: start from `getFsOffset()`.
-- ctrfcat: `Dongle.adjustFreqOffset`.
+The measurement itself is useless as well. The library reads it after a packet, but the
+firmware restarts the receiver at the end of each packet, which clears the estimate and
+then fills it with noise. On two dongles 3 kHz apart, it returned anything from −94 to
++90 kHz. While a signal lasts, the estimate is steady and right.
+
+- Fix: start from `getFsOffset()`, and let the firmware save the estimate with each
+  packet (F16).
+- ctrfcat: `OffsetMeter` keeps reading the estimate until a packet has arrived, and uses
+  what it read during the packet. `Dongle.adjustFreqOffset` adds that to the current
+  offset.
 
 #### L20
 
@@ -657,12 +676,16 @@ command, which calls `transmit` again, and so on until the 8051's stack is full.
 Control requests on endpoint 0 take another path and are safe.
 
 This needs a command during a transmission, for example after L28's timeout, or when
-a program is closed while it sends.
+a program is closed while it sends. On a YARD Stick One, setting the mode during a
+packet of 250 bytes made the dongle disappear from USB and stop answering afterwards.
+A reset of its USB port revived it.
 
 - Fix: do not run `processOUTEP5` when `handleOUTEP5` returns −1, and do not process
   commands from inside a handler.
-- ctrfcat: never sends a command before the previous packet is finished. To stop a
-  packet, `Dongle.abort` writes the idle strobe with a control request.
+- ctrfcat: never sends a command before the previous packet is finished, also after a
+  timeout and when it closes the dongle (`Dongle._settle`). A packet of up to 255 bytes
+  therefore can't be stopped, since the only request that would be safe does nothing
+  (F23). Long frames can, because the firmware accepts commands between their pieces.
 
 #### F04
 
@@ -717,9 +740,10 @@ After `RFrecv(blocksize=0)` nothing is received until a mode is set.
 
 The radio can append RSSI, LQI, and the CRC result to each packet. The firmware
 passes only the payload to the computer. The registers cannot replace them, because
-they are overwritten as soon as reception continues.
+they are overwritten as soon as reception continues. That is true for the frequency
+estimate too (L19).
 
-- Fix: deliver the two bytes, for example with a new message type.
+- Fix: deliver the two bytes and the estimate, for example with a new message type.
 - ctrfcat: does not show signal quality per packet as if it were known. `--rssi`
   shows the channel level just after a packet and says so.
 
@@ -743,6 +767,19 @@ counter with 255. F01 hides this today.
 - Fix: compare with 65535.
 - ctrfcat: repeats on the computer, and 65535 means until stopped.
 
+#### F27
+
+**An interrupted reception spoils the next packet.** `cc1111rf.c:433 startRX`, `:542`
+
+Received bytes are counted until a packet is complete. When a setting is changed or a
+packet is sent while another one arrives, the count stays as it is, and the next packet
+is appended to the beginning of the lost one. Only `startRX` clears the count, and it
+runs only on the way from idle to receive mode.
+
+- Fix: clear the count whenever the radio starts to receive.
+- ctrfcat: `Dongle.strobeModeReturn` goes through idle mode after each changed setting.
+  `Dongle.transmit` does the same before a packet if another one is arriving.
+
 ### Memory access
 
 #### F06
@@ -754,6 +791,60 @@ runs. The reply looks like success. `CMD_POKE` works.
 
 - Fix: use `OUTlen - 2`, or remove the command.
 - ctrfcat: does not offer `pokeReg`; `memory poke` and `register set` cover it.
+
+#### F23
+
+**Memory cannot be written over endpoint 0.** `chipcon_usb.c:906`
+
+`EP0_CMD_POKEX` copies the data as soon as the request arrives, but USB delivers the
+data afterwards. `USBCNT0` is zero at that moment, so nothing is written. The first
+request reports success; later ones may stall, because nobody collects their data.
+`ep0Poke` was the only way to stop a transmission without breaking the firmware (F03).
+
+- Fix: wait for the data stage before copying.
+- ctrfcat: does not offer it. `memory poke` uses the ordinary command.
+
+### Encryption
+
+#### F25
+
+**A new key or IV after a stream mode hangs the dongle.** `cc1111_aes.c:61`, `:120`
+
+After one packet in CFB, OFB, or CTR, loading a key or an IV stops the firmware, at that
+command or at the next packet. It then waits without a limit for the coprocessor and
+answers neither commands nor a USB reset, so it has to be plugged in again. This
+happened every time, in all 11 combinations tried. It did not happen after CBC or ECB,
+nor without loading anything. These modes handle 32 bits at a time, so the likely cause
+is a memory transfer that is still waiting for the rest of a 128-bit block.
+
+- Fix: find out what the coprocessor expects, clear both DMA channels before each use,
+  and limit the loops.
+- ctrfcat: `Dongle.send` refuses to load a key or IV once such a mode was on, and
+  suggests `dongle reset`. `aes off` keeps the mode's bits, so that a later session
+  knows as well.
+
+#### F26
+
+**Only CBC encrypts correctly.** `cc1111_aes.c:114`
+
+Packets from a YARD Stick One were compared with the output of OpenSSL, and exchanged
+between two of them:
+
+| Mode | First packet | Read by another RfCat |
+| --- | --- | --- |
+| CBC | correct; the next packet continues the chain | yes |
+| CBC-MAC | correct | not applicable |
+| ECB | correct, except for the last block, which is wrong in every packet | all but the last block |
+| CFB, OFB, CTR | no block is correct | no |
+
+For CBC-MAC the last block needs CBC mode. The test for that is
+`mode & ENCCS_MODE_CBCMAC`, which is also true for ECB, CFB, and CTR, since these share
+bits with it. In ECB mode the last block is therefore combined with the block before it,
+and with a single block nothing is right. That does not explain OFB, for which
+the test is false; it may have the same cause as F25.
+
+- Fix: compare with `==`, and test the other modes against another implementation.
+- ctrfcat: `aes set mode` shows a note for these modes.
 
 ### Frequency hopping
 
@@ -777,7 +868,9 @@ entries, which stays 83. With a list of 10 channels, the other 73 entries keep t
 old channels. Only the broken F07 could change the number.
 
 - Fix: set both values.
-- ctrfcat: `Dongle.load_channels` repeats a short list until the table is full.
+- ctrfcat: `Dongle.load_channels` changes the number in the chip's memory. It finds the
+  place by comparing the memory with the reply to `FHSS_GET_MAC_DATA`. Without exactly
+  one match, it repeats a short list until the table is full.
 
 #### F09
 
@@ -796,11 +889,15 @@ default list. The position also wraps at 880 instead of at the end of the list.
 
 The reply is the length in every case: queued, too long, or dropped because both
 places are taken. Queued packets are sent only in the states SYNCHED, SYNC_MASTER,
-and SYNCINGMASTER; otherwise they wait without a hint.
+and SYNCINGMASTER; otherwise they wait without a hint. Packets that are left when
+hopping stops are sent when it starts again. The pieces of a long frame use the same
+memory, so they are sent then too. A long frame also leaves the two positions of the
+queue different. The next packet then waits, without a hint, until another is queued.
 
-- Fix: return distinct codes.
+- Fix: return distinct codes, and empty the queue when the timer stops.
 - ctrfcat: `Dongle.FHSSxmit` checks the state and length first and reads the debug
-  messages afterwards.
+  messages afterwards. `Dongle.setFHSSstate` empties the queue in the chip's memory
+  before the timer starts.
 
 #### F11
 
@@ -853,10 +950,38 @@ A 28-byte array is sent from index 1 with a length of 28.
 `cc1111rf.c:416`
 
 The timer interrupt calls `transmit`, which calls `usbProcessEvents`. If the main loop
-is handling USB at that moment, both work on the same buffers. The effect is unknown.
+is handling USB at that moment, both work on the same buffers. Sending also takes 25 ms
+and the length of the packet. If that is longer than a timer cycle, the timer loses
+time, and nothing is left for the main loop.
+
+A YARD Stick One stopped answering three times within about a thousand packets: twice
+while it sent beacons, and once when it was asked for a register during a packet. Twice
+`dongle reset --usb` made it work again; the third time it had to be plugged in again.
 
 - Fix: only mark the packet as due in the interrupt, and send it from the main loop.
-- ctrfcat: cannot avoid it. `hop xmit` is on the hardware checklist.
+- ctrfcat: shows a note when a cycle is too short for a packet, sends no command right
+  after hopping starts, and stops hopping when it releases the dongle. `Dongle.FHSSxmit`
+  waits for the firmware's message that the packet was sent. Beacons remain a risk.
+
+#### F28
+
+**A dongle that joins a hopping network does not stay in step.**
+`appFHSSNIC.c:660`, `:391`
+
+A dongle in the state SYNCHING starts its timer when a packet arrives. It goes on from
+the cycle in which its timer last stopped, so it changes channels up to a whole period
+too early or too late. The rounds begin at different times too, and since they have 83
+hops (F08), the channels stop matching at the end of a shorter list. Of 100 packets
+between two YARD Stick Ones, 18 to 31 arrived with four channels, where 25 are chance.
+
+The master also begins on whatever channel the radio had. So one of its beacons goes
+there, and one channel of the round gets none.
+
+- Fix: set `rf_MAC_timer` and `curChanIdx` from the received beacon, and tune to the
+  first channel in `begin_hopping`.
+- ctrfcat: `Dongle.mac_SyncCell` stops the timer in the cycle of the beacons first,
+  `Dongle.setFHSSstate` starts on a hop channel, and rounds are as long as the list.
+  With 200 ms or more per channel, nearly all packets then arrive in both directions.
 
 ### USB
 
@@ -878,14 +1003,30 @@ from address 5 on.
 
 The number is compiled into the firmware, so all dongles with one build have the same,
 and the script that sets it no longer counts up. Programs can't tell two dongles apart
-by it. The bootloader has room for a number of its own at `0x13f0`, but reading that
-needs an open connection.
+by it. The firmware also returns 16 bytes from `0x13f0` as a serial number. On two YARD
+Stick Ones both were `d005d006d0078d828e838ff0ec0211d1`, which is program code of the
+bootloader and not a number.
 
-- Fix: build the string descriptor from the bootloader's number at startup, if there
-  is one.
+- Fix: give each dongle a number when its firmware is written, and build the string
+  descriptor from that.
 - ctrfcat: tells dongles apart by USB port. `dongle reset` reconnects to the one on
   the same port, and completion offers a serial number only when it is unique.
-  `dongle status` shows the bootloader's number as well.
+  `dongle status` shows the 16 bytes unless they are the ones above.
+
+#### F24
+
+**The reset commands do not reset.** `chipcon_usb.c:1162`, `:899`
+
+Both write the watchdog's register, 0x80 for the ordinary command and 0x83 for the one
+on endpoint 0, with comments that say it is enabled. The enable bit is 0x08, so the
+watchdog stays off. `RESET()` reports success and nothing happens; `ep0Reset` ends with
+a timeout.
+
+- Fix: write 0x08 and 0x0B.
+- ctrfcat: `Dongle.RESET` writes 0x08 into the register with `poke`. The chip restarts
+  after a second and has its power-on settings. The dongle needs 2 to 14 seconds to come
+  back, and in about 1 of 50 cases the computer did not recognize it until it was
+  plugged in again. `dongle reset --usb` resets the USB port instead of the chip.
 
 ## Limitations that shaped ctrfcat
 
@@ -898,6 +1039,9 @@ These are design choices rather than defects.
   `RFrecv(blocksize=…)`. ctrfcat's `packet set flen` does both.
 - Setting a mode rewrites the lower half of `MCSM1`, so the radio's behavior after a
   packet cannot be changed permanently with a register.
+- Without a sync word, the radio still wants a preamble if `PKTCTRL1` asks for one, and
+  RfCat's default does. OOK remotes send none, so nothing arrives from them until
+  `setPktPQT(0)`. ctrfcat shows a note for that combination.
 - AES pads data to 16 bytes, and nothing marks the padding in a received packet.
 - Only YARD Stick One firmware controls amplifiers; `setAmpMode` is accepted and has
   no effect elsewhere.

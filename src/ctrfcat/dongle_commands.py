@@ -27,6 +27,9 @@ from ctrfcat.units import Count, Milliseconds, format_milliseconds, format_secon
 PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # The chip's USB address register. rflib's ep0GetAddr returns flash memory instead.
 USBADDR = 0xDE00
+# Where the firmware looks for its serial number, a dongle without one holds this part
+# of its bootloader. It is the same on every YARD Stick One.
+UNSET_SERIAL = bytes.fromhex("d005d006d0078d828e838ff0ec0211d1")
 BOOTLOADER_WARNING = (
     "Switch to the bootloader? The dongle then only accepts new firmware until it is "
     "plugged in again."
@@ -159,7 +162,7 @@ class DongleCommands(RadioApp):
         if safe:
             return CommandResult.append(
                 f"Dongle STARTED in safe mode: {label}\n"
-                "Try dongle ping --ep0, dongle codes, and dongle reset --ep0"
+                "Try dongle ping --ep0, dongle codes, and dongle reset --usb"
             )
         radio = await self.connection.run(Dongle.snapshot)
         dongle = self.connection.require()
@@ -208,7 +211,7 @@ class DongleCommands(RadioApp):
             ("Chip", f"{dongle.chipstr}, {dongle.mhz} MHz crystal"),
             ("Firmware", self.connection.firmware),
             ("Compiler", printable(compiler.decode("ascii", "replace"))),
-            ("Firmware serial", serial.hex()),
+            ("Firmware serial", "not set" if serial == UNSET_SERIAL else serial.hex()),
             ("Bootloader", "CC-Bootloader" if present else "not installed"),
             ("RfCat library", f"{version('rfcat')} (rflib {rflib.RFLIB_VERSION})"),
             ("Radio", dongle.settings.summary if dongle.settings else "not read yet"),
@@ -270,19 +273,24 @@ class DongleCommands(RadioApp):
     @command(
         name="dongle reset",
         arguments={
-            "ep0": Argument(
-                "Use the control endpoint, which works when the firmware is stuck",
-                flags=("--ep0",),
+            "usb": Argument(
+                "Reset only the USB port, which helps when the firmware is stuck",
+                flags=("--usb",),
             )
         },
     )
-    async def dongle_reset(self, ep0: bool = False):
-        """Restart the firmware, which sets every radio register to its default."""
+    async def dongle_reset(self, usb: bool = False):
+        """Restart the chip, which sets every radio register to its default.
+
+        This takes a few seconds. --usb keeps the registers, and makes a dongle
+        answer again that no longer does; start it with --safe first.
+        """
         self.connection.require()
         found = self.connection.found
         await self.jobs.stop()
+        await self.finish_sending()
         await self.recorder.close()
-        await self.connection.restart(Dongle.ep0Reset if ep0 else Dongle.RESET)
+        await self.connection.restart(usb_only=usb)
         radio = await self.connection.run(Dongle.snapshot)
         return CommandResult.append(
             f"Dongle RESET: {found.label}\nRadio: {radio.summary}, receiving"
@@ -303,6 +311,7 @@ class DongleCommands(RadioApp):
             return CommandResult.rejected()
         found = self.connection.found
         await self.jobs.stop()
+        await self.finish_sending()
         await self.recorder.close()
         await self.connection.leave(Dongle.bootloader)
         return CommandResult.append(f"Dongle in BOOTLOADER mode: {found.label}")

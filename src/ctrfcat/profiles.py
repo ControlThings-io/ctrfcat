@@ -55,6 +55,10 @@ def _raw_ook(freq: float) -> dict[str, Any]:
         "drate": 4800.0,
         "chanbw": 300e3,
         "syncmode": "CARRIER",
+        # Remotes send no preamble. The highest gain control target loses the fewest
+        # pulses at the beginning, and carrier sense needs a fixed level.
+        "pqt": 0,
+        "cca": {"mode": 0, "absthresh": 0, "relthresh": 1, "magn": 7},
         "manchester": False,
         "fec": False,
         "len": {"mode": "fixed", "bytes": 120},

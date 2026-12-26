@@ -186,10 +186,10 @@ class AesMode(Choice):
     prefixes = ("ENCCS_MODE_",)
     options = (
         Option("CBC", 0x00, "Cipher block chaining; rflib's default"),
-        Option("CFB", 0x10, "Cipher feedback"),
-        Option("OFB", 0x20, "Output feedback"),
-        Option("CTR", 0x30, "Counter mode; the IV is the starting counter"),
-        Option("ECB", 0x40, "Independent blocks; no IV"),
+        Option("CFB", 0x10, "Cipher feedback; wrong in RfCat's firmware"),
+        Option("OFB", 0x20, "Output feedback; wrong in RfCat's firmware"),
+        Option("CTR", 0x30, "Counter mode; wrong in RfCat's firmware"),
+        Option("ECB", 0x40, "Independent blocks; the last one is wrong"),
         Option("CBCMAC", 0x50, "CBC authentication code"),
     )
 
@@ -239,8 +239,8 @@ class HopState(Choice):
         Option("DISCOVERY", 1, "Listen for a hopping network"),
         Option("SYNCHING", 2, "Wait on one channel to synchronize"),
         Option("SYNCHED", 3, "Hop in step with a master"),
-        Option("SYNC_MASTER", 4, "Lead the hopping network"),
-        Option("SYNCINGMASTER", 5, "Announce synchronization as the master"),
+        Option("SYNC_MASTER", 4, "Lead a hopping network; beacons about every 35 s"),
+        Option("SYNCINGMASTER", 5, "Lead, and send a beacon on each channel now"),
     )
 
 

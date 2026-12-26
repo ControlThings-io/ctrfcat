@@ -161,6 +161,19 @@ class Found:
         """Return an unclaimed USB handle, or a freshly booted simulator."""
         return SimulatedDongle() if self.simulated else DeviceHandle(self.device)
 
+    def reset(self) -> None:
+        """Reset the USB port, which the dongle has to be closed for."""
+        if self.simulated:
+            return
+        try:
+            self.device.reset()
+        except usb.USBError as error:
+            # Some systems report the dongle as gone, although it comes back.
+            if error.errno not in (errno.ENODEV, errno.ENOENT):
+                raise CommandError(f"Cannot reset the USB port: {error}") from error
+        finally:
+            usb.util.dispose_resources(self.device)
+
 
 SIMULATOR = Found(-1, product="Simulated YARD Stick One")
 

@@ -13,9 +13,8 @@ from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import usb.core
 from usb.backend import IBackend
-from usb.core import USBError, USBTimeoutError
+from usb.core import USBError, USBTimeoutError, find
 
 from ctrfcat.simulator import SimulatedDongle
 
@@ -31,7 +30,8 @@ class UsbDongle:
 
     refusal is the errno with which the operating system answers an attempt to open
     it. taken means that another program has claimed it, and mute that not even its
-    control endpoint answers. handles counts how often it is open.
+    control endpoint answers. handles counts how often it is open, and resets how often
+    its port was reset.
     """
 
     def __init__(self, vendor=0x1D50, product=0x605B, port=1, strings=None):
@@ -41,7 +41,7 @@ class UsbDongle:
         self.refusal = 0
         self.taken = self.mute = False
         self.claimed = False
-        self.handles = 0
+        self.handles = self.resets = 0
         self.address = 0
         self.firmware = SimulatedDongle([])
 
@@ -87,7 +87,7 @@ class UsbBus(IBackend):
     @contextmanager
     def attached(self) -> Iterator["UsbBus"]:
         """Let every search of pyusb find this bus."""
-        with patch("usb.core.find", partial(usb.core.find, backend=self)):
+        with patch("usb.core.find", partial(find, backend=self)):
             yield self
 
     # Interface of a pyusb backend --------------------------------------------
@@ -187,6 +187,12 @@ class UsbBus(IBackend):
         firmware.claimInterface(0)
         dongle.handles += 1
         return dev
+
+    def reset_device(self, dev_handle):
+        """Restart USB, after which stuck firmware listens again."""
+        dongle, firmware = dev_handle
+        firmware.hung = False
+        dongle.resets += 1
 
     def close_device(self, dev_handle):
         """Close one handle."""

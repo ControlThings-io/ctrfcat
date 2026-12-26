@@ -1,5 +1,7 @@
 """Commands for frequency hopping, which the firmware times by itself."""
 
+from math import ceil
+
 import rflib
 from ctui import (
     Argument,
@@ -12,6 +14,7 @@ from ctui import (
 from ctrfcat.core import RadioApp, complete_payloads
 from ctrfcat.dongle import Dongle
 from ctrfcat.formatting import Packet, aligned, encoded, packet_line, plural
+from ctrfcat.hopping import SENDING_STATES
 from ctrfcat.options import HopState
 from ctrfcat.payloads import Payload
 from ctrfcat.suggestions import Choice, Option, Suggestions, measured
@@ -26,8 +29,13 @@ from ctrfcat.units import (
 PERIODS = (
     ("10", "Fast hopping"),
     ("100", "Ten channels per second"),
+    ("250", "Leaves time to send short packets"),
     ("400", "Longest stay per channel under US rules"),
 )
+
+
+# Timer cycles per channel that hop xmit needs.
+FEWEST_CYCLES = 3
 
 
 class ChannelList(tuple):
@@ -117,6 +125,33 @@ def _suggest_channels(context) -> list[CompletionItem]:
     return items
 
 
+def timing_notes(dongle: Dongle) -> list[str]:
+    """Return why packets sent while hopping would upset the timer, if they would.
+
+    The firmware sends inside the timer's interrupt. If that takes longer than a cycle,
+    it loses time, and has none left to answer the computer.
+    """
+    notes: list[str] = []
+    if dongle.snapshot().variable:
+        # The firmware cannot send these packets while it hops.
+        return notes
+    cycle, needed = dongle.hop_cycle()
+    threshold = dongle.getMACdata()[1]
+    if cycle < needed:
+        period = ceil(needed * max(threshold, FEWEST_CYCLES) / 10) * 10
+        notes.append(
+            f"Sending a packet takes {needed:.0f} ms, but a timer cycle only "
+            f"{cycle:.0f} ms. Dongles that send would fall out of step and may stop "
+            f"answering; use hop set period {period} or more to send"
+        )
+    if threshold < FEWEST_CYCLES:
+        notes.append(
+            f"The firmware sends from the third cycle on, so hop xmit needs hop set "
+            f"threshold {FEWEST_CYCLES} or more"
+        )
+    return notes
+
+
 class HopCommands(RadioApp):
     """The hop command group."""
 
@@ -191,13 +226,15 @@ class HopCommands(RadioApp):
     async def hop_set_state(self, state: HopState):
         """Set the role; the last three states also start the hop timer."""
 
-        def work(dongle: Dongle) -> None:
-            """Set the state, and see whether that started the timer."""
+        def work(dongle: Dongle) -> list[str]:
+            """Set the state, after looking for what would disturb the timer."""
+            sends = state.value in SENDING_STATES
+            notes = timing_notes(dongle) if sends else []
             dongle.setFHSSstate(state.value)
-            dongle.check_hopping()
+            return notes
 
-        await self.operate(work)
-        return CommandResult.append(f"State: {state}  ({state.option.help})")
+        notes = await self.operate(work)
+        return self.with_notes(f"State: {state}  ({state.option.help})", notes)
 
     @command(
         name="hop set period",
@@ -211,16 +248,16 @@ class HopCommands(RadioApp):
     async def hop_set_period(self, dwell: Milliseconds):
         """Set the time per channel, as closely as the chip's timer allows."""
 
-        def work(dongle: Dongle) -> float:
+        def work(dongle: Dongle) -> tuple[float, list[str]]:
             """Set the timer and return the period that results."""
             dongle.setMACperiod(dwell, dongle.mhz)
-            return dongle.hop_period()
+            return dongle.hop_period(), timing_notes(dongle)
 
-        actual = await self.operate(work)
+        actual, notes = await self.operate(work)
         text = f"Period: {format_milliseconds(actual)} on each channel"
         if format_milliseconds(actual) != format_milliseconds(dwell):
             text += f"  (nearest step to {format_milliseconds(dwell)})"
-        return CommandResult.append(text)
+        return self.with_notes(text, notes)
 
     @command(
         name="hop set threshold",
@@ -229,16 +266,17 @@ class HopCommands(RadioApp):
     async def hop_set_threshold(self, value: Threshold):
         """Set timer cycles per channel, which multiply the time on each."""
 
-        def work(dongle: Dongle) -> float:
+        def work(dongle: Dongle) -> tuple[float, list[str]]:
             """Set the threshold and return the period that results."""
             dongle.setMACthreshold(value)
-            return dongle.hop_period()
+            return dongle.hop_period(), timing_notes(dongle)
 
-        period = await self.operate(work)
-        return CommandResult.append(
+        period, notes = await self.operate(work)
+        text = (
             f"Threshold: {plural(value, 'cycle')} per channel, "
             f"{format_milliseconds(period)} each"
         )
+        return self.with_notes(text, notes)
 
     @command(name="hop start")
     async def hop_start(self):
@@ -294,7 +332,9 @@ class HopCommands(RadioApp):
     async def hop_sync(self):
         """Wait on one channel, and start hopping when a packet arrives.
 
-        Set the same channels and period as the network first.
+        Set the same channels, period, and radio settings as the network first. With
+        two dongles, use packet set flen 28 for the beacons, then hop sync on one and
+        hop set state SYNCINGMASTER on the other, again if a beacon was missed.
         """
         await self.operate(Dongle.mac_SyncCell)
         radio = await self.operate(Dongle.snapshot)
@@ -313,11 +353,11 @@ class HopCommands(RadioApp):
         },
     )
     async def hop_xmit(self, data: Payload):
-        """Queue a packet, which the firmware sends right after the next hop."""
+        """Send a packet in the next free timer cycle, and wait until it is sent."""
         frame = encoded(self.encoding, data)
         packet = Packet(frame, 0, "tx", {"hopping": True})
         _, packet.timestamp = await self.operate(Dongle.FHSSxmit, frame)
         await self.record(packet)
         if self.jobs.show_sent(packet):
             return CommandResult.success()
-        return CommandResult.append(f"{packet_line(packet, self.encoding)}  (queued)")
+        return CommandResult.append(packet_line(packet, self.encoding))

@@ -216,6 +216,14 @@ class RadioApp(CtuiApp):
             await self.record(packet)
             return packet, self.jobs.show_sent(packet)
 
+    async def finish_sending(self) -> None:
+        """Wait until the packet on the air has ended and is recorded.
+
+        Closing the dongle meanwhile would only make the firmware wait instead.
+        """
+        async with self._air:
+            pass
+
     def with_notes(self, text: str, notes: list[str]) -> CommandResult:
         """Return a result followed by what the user should know about it."""
         if notes:
@@ -297,6 +305,7 @@ class RadioApp(CtuiApp):
         saved = False
         try:
             await self.jobs.stop(reason)
+            await self.finish_sending()
             await self.recorder.close()
             saved = await self._save_settings()
         finally:

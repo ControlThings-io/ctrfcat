@@ -212,7 +212,8 @@ class SettingIssues(unittest.TestCase):
         with stock() as (radio, handle):
             radio.setFsOffset(10)
             handle.memory[rflib.FREQEST] = 2
-            radio.adjustFreqOffset()
+            with patch.object(handle, "_measure"):
+                radio.adjustFreqOffset()
             self.assertEqual(radio.getFsOffset(), 2)
 
     def test_l20_frequency_is_rounded_down(self):

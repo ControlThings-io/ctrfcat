@@ -1,11 +1,13 @@
 """Commands close to the chip: memory, registers, AES, and hopping."""
 
 import asyncio
+import re
 import unittest
 
-from ctui import CommandValidationError
-from support import AppTestCase
+from ctui import CommandError, CommandValidationError
+from support import AppTestCase, simulated
 
+from ctrfcat.dongle import Dongle
 from ctrfcat.hop_commands import ChannelList
 from ctrfcat.registers import REGISTERS
 
@@ -47,9 +49,8 @@ class MemoryTests(AppTestCase):
         await self.start()
         for text, expected in (
             ("memory poke 0xf000 deadbeef", b"\xde\xad\xbe\xef"),
-            ("memory poke 0xf000 'text:hi' --ep0", b"hi"),
+            ("memory poke 0xf000 'text:hi'", b"hi"),
             (f"memory poke 0xf000 {'5a' * 600}", b"\x5a" * 600),
-            (f"memory poke 0xf000 {'a5' * 200} --ep0", b"\xa5" * 200),
             ("memory poke8 0xf000 7", b"\7"),
             ("memory poke16 0xf000 0x1234", b"\x34\x12"),
         ):
@@ -159,7 +160,38 @@ class AesTests(AppTestCase):
             r"Mode +CTR .*\nReceived packets +encrypt\nSent packets +decrypt",
         )
         await self.run_command("aes off")
-        self.assertEqual(self.handle.aes, 0)
+        self.assertEqual(self.handle.aes, 0x30)
+        self.assertRegex(await self.run_command("aes status"), r"^AES +off\n")
+
+    async def test_modes_that_the_firmware_gets_wrong(self):
+        """Only CBC and its authentication code follow the standard."""
+        await self.start()
+        for mode, note in (
+            ("CBC", None),
+            ("CBCMAC", None),
+            ("ECB", "Note: .*last 16 bytes"),
+            ("CFB", "Note: .*this mode wrong"),
+        ):
+            text = await self.run_command(f"aes set mode {mode}")
+            with self.subTest(mode=mode):
+                self.assertRegex(text, note or "^AES")
+                self.assertEqual("Note" in text, bool(note))
+
+    async def test_a_key_after_a_stream_mode_is_refused(self):
+        """It would hang the firmware, also when the dongle was started again."""
+        await self.start("aes set key", "aes set mode CTR", "radio xmit 01", "aes off")
+        for text in ("aes set key", "aes set iv", f"dongle send NIC 8 {'00' * 16}"):
+            await self.assert_refused(text, "dongle reset")
+        self.assertFalse(self.handle.hung)
+        with simulated() as (first, handle):
+            first.setAESmode(self.handle.aes)
+            first.close()
+            second = Dongle(handle)
+            with self.assertRaisesRegex(CommandError, "dongle reset"):
+                second.setAESiv()
+            second.close()
+        await self.run_all("dongle reset", "aes set key", "aes set mode ECB")
+        await self.run_all("radio xmit 01", "aes set key")
 
     async def test_keys_stay_out_of_the_history(self):
         """A key is sent to the dongle and written nowhere."""
@@ -192,16 +224,16 @@ class HopTests(AppTestCase):
         """List, timing, and state are set and read back."""
         await self.start("modem set chanspc 100k")
         text = await self.run_command("hop set channels 1,5,9-13")
-        self.assertIn("(7 channels; the firmware makes 83 hops per round", text)
+        self.assertIn("Channels: 1,5,9-13  (7 channels)", text)
         self.assertEqual(bytes(self.handle.channels[:7]), bytes([1, 5, *range(9, 14)]))
         text = await self.run_command("hop set period 100")
         self.assertRegex(text, r"^Period: 98\.304 ms on each channel  \(nearest step")
         text = await self.run_command("hop set threshold 3")
-        self.assertRegex(text, r"^Threshold: 3 cycles per channel, 49\.152 ms each$")
+        self.assertRegex(text, r"^Threshold: 3 cycles per channel, 49\.152 ms each\n")
         await self.run_command("hop set state NONHOPPING")
         status = await self.run_command("hop status")
         self.assertRegex(status, r"Hopping +no\nState +NONHOPPING")
-        self.assertRegex(status, r"Channels +1,5,9-13\nRound +83 hops over 7 channels")
+        self.assertRegex(status, r"Channels +1,5,9-13\nRound +7 hops over 7 channels")
         for line in (await self.run_command("hop get")).splitlines():
             self.assertIn(line, status)
         self.assertEqual(
@@ -216,7 +248,7 @@ class HopTests(AppTestCase):
         self.assertRegex(text, r"^Hopping: 0-24, \d+")
         self.assertRegex(
             await self.run_command("hop xmit 0102"),
-            r"^TX .*  0102  \|\.\.\|  \(queued\)$",
+            r"^TX .*  0102  \|\.\.\|$",
         )
         self.assertIn("hopping", self.app.describe_state())
         await self.assert_refused("radio xmit 0102", "hop xmit|hop stop")
@@ -224,6 +256,20 @@ class HopTests(AppTestCase):
         self.assertIn("Hopping stopped on", text)
         await self.run_command("radio xmit 0304")
         self.assertIn("0102", await self.run_command("capture show traffic-1"))
+
+    async def test_periods_that_leave_no_time_to_send(self):
+        """A note says from which period on packets fit into the timer's cycles."""
+        await self.start("packet set flen 28", "modem set drate 38.4k")
+        text = await self.run_command("hop set period 100")
+        self.assertRegex(text, r"takes \d+ ms, but a timer cycle only 16 ms")
+        period = re.search(r"hop set period (\d+)", text)[1]
+        self.assertNotIn("Note", await self.run_command(f"hop set period {period}"))
+        self.assertNotIn("Note", await self.run_command("hop set state SYNCHED"))
+        self.assertIn(
+            "hop set threshold 3", await self.run_command("hop set threshold 2")
+        )
+        await self.run_command("packet set vlen 28")
+        self.assertNotIn("Note", await self.run_command("hop set period 100"))
 
     async def test_moving_by_hand(self):
         """The radio goes to the next channel, or to any."""

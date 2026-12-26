@@ -36,7 +36,9 @@ Chosen: only what never ends by itself asks first. That is `radio xmit` and
 `capture replay` with `--repeat 65535`, `radio testtx` without `--count`, and the
 continuous carrier of `radio set mode tx` and `radio strobe`. Bootloader mode and
 deleting captures or saved settings ask too. Each of these takes `--confirm`, so
-scripts work. `radio stop` and F8 end every transmission, including a carrier.
+scripts work. `radio stop` and F8 end every transmission, including a carrier. A single
+packet that is on the air ends by itself first (D07), which takes noticeable time only at
+low data rates.
 
 ctrfcat offers RfCat's radio modes as they are, and adds no function whose purpose is
 to disturb other radio traffic.
@@ -96,9 +98,21 @@ Chosen, for safety. Keep this when changing `dongle.py` or `connection.py`.
 The firmware restarts a packet, nested, when a bulk command arrives while it transmits
 (F03), and waits forever for some radio states (F04). ctrfcat therefore waits for the
 end of each packet before it sends another command, for as long as the packet needs at
-its data rate. Stopping early uses a control request on endpoint 0, which the firmware
-handles separately (`Dongle.abort`). Transmitting is refused while the continuous
-carrier is on.
+its data rate. `Dongle.send` enforces that for every command, also after a timeout, for
+`dongle send`, and when the dongle is closed. Transmitting is refused while the
+continuous carrier is on.
+
+An earlier version stopped a packet with a control request on endpoint 0. Real firmware
+ignores that request (F23), and the command that followed then crashed it. So a packet
+of up to 255 bytes, which lasts two seconds at 1200 baud, is never cut short; `radio
+stop` says how long it takes. The firmware accepts commands between the pieces of a
+longer frame, so those do end early.
+
+Loading an AES key or IV after CFB, OFB, or CTR is refused, because it hangs the
+firmware until the dongle is plugged in again (F25).
+
+While a dongle hops and sends, commands can stop it from answering (F20). ctrfcat keeps
+them few, and ends hopping when it releases the dongle.
 
 ## D08 — Exact values, and advice instead of refusal
 
@@ -170,10 +184,11 @@ short history with text, so it works over SSH and in the web UI. Without
 Chosen.
 
 `dongle start sim` imitates the firmware at the USB level, including the defects that
-ctrfcat has to avoid, with a gate remote and a sensor on the air. It serves tests,
+ctrfcat has to avoid, with a gate remote and a sensor on the air. When a real dongle
+behaves differently, the simulator is corrected first, so that the tests catch it. It serves tests,
 practice, and trying out scripts. rflib's code runs unchanged against it. It doesn't
-prove anything about a real radio; [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) is
-for that.
+prove anything about a real radio. `tests/hardware_test.py` runs with two dongles, and
+[HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) holds the rest.
 
 ## D15 — The computer repeats packets
 
@@ -203,18 +218,24 @@ Chosen, because of firmware defects.
 
 `hop sync` listens on one channel and joins there. It doesn't use the firmware's own
 search, which can hang the dongle, and offers no cell ID, which the firmware ignores
-(F12). `hop xmit` needs a fixed packet length (F11). Channel lists are repeated until
-they fill the firmware's table (F08).
+(F12). `hop xmit` needs a fixed packet length (F11).
 
-AES keys never reach the command history, saved settings, or captures.
+Hopping in step needs three values that the firmware can't be asked to change: the
+length of a round, the position in it, and its queue (F08, F10, F28). `hopping.py`
+writes them into the chip's memory. The address depends on the build, so it is searched
+for, and nothing is written unless exactly one place matches. Without that, two dongles
+heard each other no more often than by chance.
+
+AES keys never reach the command history, saved settings, or captures. After a stream
+mode, only `dongle reset` allows another key or IV (F25).
 
 ## D18 — What is left out
 
 Chosen.
 
-`rfcat` names the command for each of RfCat's methods, and gives the reason for the 16
+`rfcat` names the command for each of RfCat's methods, and gives the reason for the 18
 that have none: empty placeholders, commands that the firmware ignores or that are
-malformed (`pokeReg`, `setMACdata`, `RFtestLong`), internals of the USB layer, and the
+malformed (`pokeReg`, `ep0Poke`, `ep0Reset`, `setMACdata`, `RFtestLong`), internals of the USB layer, and the
 socket redirection. `dongle address` replaces `ep0GetAddr`, which returns flash memory
 (F21). `LEFT_OUT` in `rfcat_map.py` is the list, and a test compares it with rflib.
 
@@ -224,7 +245,7 @@ Chosen, after ctmodbus and ctserial.
 
 Python 3.11 or newer, `ctui==1.0.0`, `uv_build`, and a checked-in lockfile. The license
 is GPL-3.0-or-later like that of the other tools; rflib's BSD license allows it. The
-first version is 0.1.0, since nothing is proven on hardware. A version tag publishes to
+first version is 0.1.0. A version tag publishes to
 PyPI through the workflow, after the [release checklist](../RELEASE_CHECKLIST.md).
 
 `libusb-package` is a dependency on Windows and macOS, which have no libusb of their

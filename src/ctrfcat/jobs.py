@@ -17,6 +17,8 @@ from ctrfcat.units import format_seconds
 # Seconds until something that waits for the dongle notices that it should end.
 POLL = 0.2
 STOP_TIMEOUT = 10
+# Seconds of waiting for a packet that are worth a message.
+NOTICEABLE = 1
 STOP_KEY = "f8"
 
 
@@ -254,15 +256,16 @@ class JobRunner:
         for job in jobs:
             job.stop(reason)
         dongle = self.app.connection.dongle
-        if dongle and not dongle.lost and (jobs or self.app.sending):
-            # Without this, a packet on the air would have to end by itself.
-            try:
-                await asyncio.to_thread(dongle.abort)
-            except CommandError as error:
-                if not dongle.lost:
-                    self.app.pane.append(f"The packet cannot be interrupted: {error}")
+        patience = 0.0
+        if dongle and not dongle.lost:
+            left, patience = dongle.abort(), dongle.patience
+            if left >= NOTICEABLE:
+                self.app.pane.append(
+                    f"The packet on the air ends in {format_seconds(left)}. RfCat's "
+                    "firmware cannot cut it short"
+                )
         if tasks := {job.task for job in jobs if job.task}:
-            _, late = await asyncio.wait(tasks, timeout=STOP_TIMEOUT)
+            _, late = await asyncio.wait(tasks, timeout=STOP_TIMEOUT + patience)
             for task in late:
                 task.cancel()
             if late:

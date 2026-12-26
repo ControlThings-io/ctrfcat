@@ -16,13 +16,15 @@ The name is `ctrfcat` in lowercase, short for ControlThings RFCat.
 
 **Never send a bulk command while a packet is on the air.** The firmware restarts the
 packet, nested, until its stack is full (F03 in
-[docs/RFCAT_ISSUES.md](docs/RFCAT_ISSUES.md)). Only control requests on endpoint 0 are
-safe then, as `Dongle.abort` uses them. Read D07 before changing `dongle.py`,
-`connection.py`, or `transmitting.py`.
+[docs/RFCAT_ISSUES.md](docs/RFCAT_ISSUES.md)). `Dongle.send` waits for the end of the
+packet; don't write to the endpoint in any other way. Read D07 before changing
+`dongle.py`, `connection.py`, or `transmitting.py`.
 
-Nothing has been confirmed on a real dongle. Don't describe behavior as proven when only
-the simulated dongle showed it. Add what only hardware can show to
-[docs/HARDWARE_CHECKLIST.md](docs/HARDWARE_CHECKLIST.md).
+ctrfcat was tested with two YARD Stick Ones on Linux; STATUS.md says how. Don't describe
+other behavior as proven when only the simulated dongle showed it. Add what only hardware
+can show to `tests/hardware_test.py`, or to
+[docs/HARDWARE_CHECKLIST.md](docs/HARDWARE_CHECKLIST.md) if it needs a person. When a
+dongle behaves differently from the simulator, correct the simulator too.
 
 rflib blocks and isn't thread-safe: run its calls through `connection.run` or
 `operate`. Radio methods stay rflib's own unless it has a defect; then override the
@@ -74,6 +76,10 @@ they need to see, with `eventually`, `until`, or `begin_xmit` from `tests/suppor
 and not for a fixed time. Quote paths with `typed`, since ctui drops the backslashes of
 Windows paths otherwise.
 
+With two dongles that can hear each other, `uv run python tests/hardware_test.py` checks
+them over the air. It transmits, so ask before running it. Firmware that hangs may need
+someone to plug the dongle in again.
+
 To test another rflib, put its checkout first on `PYTHONPATH`. Failures in
 `tests/test_rfcat_issues.py` then show which defects it has fixed.
 
@@ -86,6 +92,7 @@ Hardware, without ctui commands:
 
 - `src/ctrfcat/dongle.py`: rflib's radio classes on our own USB transport, with every
   workaround for the library and the firmware.
+- `src/ctrfcat/hopping.py`: the part of it that hops, which writes to the chip's memory.
 - `src/ctrfcat/discovery.py`: USB search, dongle suggestions, and selection.
 - `src/ctrfcat/connection.py`: the open dongle, its worker thread, and unplugging.
 - `src/ctrfcat/simulator.py`: imitation of the firmware, a gate remote, and a sensor.

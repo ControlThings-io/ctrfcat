@@ -318,7 +318,8 @@ class TrafficCommands(RadioApp):
     @command(name="radio stop")
     async def radio_stop(self):
         """End a running job, a transmission in progress, or a continuous carrier."""
-        sending = self.sending
+        dongle = self.connection.dongle
+        sending = self.sending or (dongle and dongle.patience)
         if await self.jobs.stop() or sending:
             # Whatever ends reports that itself.
             return CommandResult.success()

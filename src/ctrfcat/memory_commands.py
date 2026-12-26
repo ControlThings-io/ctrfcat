@@ -137,24 +137,19 @@ class MemoryCommands(RadioApp):
         arguments={
             "addr": ADDRESS,
             "data": Argument("Bytes to write, in hex"),
-            "ep0": EP0,
         },
     )
-    async def memory_poke(self, addr: Address, data: Payload, ep0: bool = False):
+    async def memory_poke(self, addr: Address, data: Payload):
         """Write bytes to memory, then show what is there."""
         _check_end(addr, len(data))
 
         def work(dongle: Dongle) -> bytes:
             """Write in pieces that fit into one request, and read back."""
-            size = CONTROL_CHUNK if ep0 else CHUNK
-            write, read = dongle.poke, dongle.peek
-            if ep0:
-                write, read = dongle.ep0Poke, dongle.ep0Peek
             result = b""
-            for start in range(0, len(data), size):
-                part = bytes(data[start : start + size])
-                write(addr + start, part)
-                result += bytes(read(addr + start, len(part)))
+            for start in range(0, len(data), CHUNK):
+                part = bytes(data[start : start + CHUNK])
+                dongle.poke(addr + start, part)
+                result += bytes(dongle.peek(addr + start, len(part)))
             return result
 
         return await self._written(addr, bytes(data), await self.operate(work))

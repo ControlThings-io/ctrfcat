@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ctui import CommandError, HexBytes
+from ctui import CommandError
 
 from ctrfcat.formatting import Packet
 from ctrfcat.options import ExportFormat
+from ctrfcat.payloads import parse_hex
 from ctrfcat.recording import Capture, read_radio, tuning
 from ctrfcat.settings import RadioSettings
 
@@ -119,7 +120,7 @@ def import_text(text: str, moment: float) -> tuple[dict[str, Any], list[Packet]]
         if not line:
             continue
         try:
-            packets.append(Packet(bytes(HexBytes(line)), moment))
+            packets.append(Packet(parse_hex(line), moment))
         except ValueError as error:
             raise CommandError(f"Line {number} is not hex: {error}") from error
     return {}, packets

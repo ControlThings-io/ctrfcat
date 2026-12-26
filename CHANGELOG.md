@@ -30,7 +30,12 @@ First version of ctrfcat, ControlThings RFCat.
 
 ### Known limitations
 
-- Nothing has been confirmed on a real dongle yet; see
-  `docs/HARDWARE_CHECKLIST.md`.
+- Tested with two YARD Stick Ones on Linux. Windows, macOS, and other dongles are
+  untested; see `docs/HARDWARE_CHECKLIST.md`.
+- A single packet of up to 255 bytes can't be stopped before it ends.
+- RfCat's firmware may need `dongle reset` before it takes another AES key, and only its
+  CBC and CBC-MAC modes work with other devices.
+- RfCat's firmware can stop answering while it hops and transmits. `dongle reset --usb`
+  or plugging the dongle in again helps.
 - RfCat's firmware doesn't deliver signal strength for each packet. `--rssi` shows the
   channel level just after it.

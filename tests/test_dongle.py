@@ -5,6 +5,8 @@ import struct
 import threading
 import time
 import unittest
+from contextlib import suppress
+from dataclasses import replace
 from unittest.mock import patch
 
 import rflib
@@ -14,9 +16,15 @@ from support import simulated, wait_until
 from usb.core import USBError, USBTimeoutError
 
 from ctrfcat.bits import from_bits
-from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout, TransmissionStopped
+from ctrfcat.dongle import (
+    Dongle,
+    DongleLost,
+    DongleTimeout,
+    OffsetMeter,
+    TransmissionStopped,
+)
 from ctrfcat.options import Modulation, SyncMode
-from ctrfcat.simulator import Gate, Sensor, SimulatedDongle
+from ctrfcat.simulator import Gate, Sensor, SimulatedDongle, transmitted
 
 
 class ScriptedHandle(SimulatedDongle):
@@ -233,9 +241,22 @@ class CorrectionTests(unittest.TestCase):
         with simulated() as (dongle, handle):
             dongle.setFsOffset(-10e3)
             self.assertAlmostEqual(dongle.snapshot().fsoffset, -10e3, delta=800)
-            handle.memory[rflib.FREQEST] = 0xFE
-            dongle.adjustFreqOffset()
+            dongle.adjustFreqOffset(error=-2930)
             self.assertAlmostEqual(dongle.snapshot().fsoffset, -12.9e3, delta=800)
+
+    def test_the_offset_is_measured_during_a_packet(self):
+        """What the receiver estimates before and after it is noise."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmDRate(4800)
+            signal = transmitted(dongle.snapshot(), bytes(20))
+            meter = OffsetMeter(dongle)
+            handle.inject(b"noise")
+            self.assertIsNone(meter.measure(dongle, 0.1))
+            for error in (12e3, -8e3):
+                off = replace(signal, freq=signal.freq + error)
+                threading.Timer(0.05, handle.air, (off,)).start()
+                self.assertAlmostEqual(meter.measure(dongle, 5), error, delta=800)
+            self.assertEqual(dongle.waiting, 3)
 
     def test_deviation_and_filter_calculation(self):
         """Calculated values follow TI's recommendations at every rate."""
@@ -276,6 +297,34 @@ class CorrectionTests(unittest.TestCase):
             self.assertEqual((handle.blocksize, dongle.snapshot().length), (0, 60))
             self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
 
+    def test_changing_a_setting_restarts_reception(self):
+        """A packet that is cut off does not end up in front of the next one."""
+        with simulated() as (dongle, handle):
+            modes = []
+            command = handle._command
+
+            def spy(app, cmd, data):
+                """Note modes that are set."""
+                if (app, cmd) == (rflib.APP_SYSTEM, rflib.SYS_CMD_RFMODE):
+                    modes.append(data[0])
+                command(app, cmd, data)
+
+            handle._command = spy
+            both = [rflib.RFST_SIDLE, rflib.RFST_SRX]
+            dongle.setRFRegister(rflib.MCSM1, 0x0C)
+            self.assertEqual(modes, both)
+            self.assertEqual(handle.memory[rflib.MCSM1], 0x0C)
+            modes.clear()
+            dongle.transmit(b"one")
+            self.assertEqual(modes, [])
+            handle.memory[rflib.PKTSTATUS] |= 0x08
+            dongle.transmit(b"two")
+            self.assertEqual(modes, both)
+            modes.clear()
+            dongle.setModeIDLE()
+            dongle.setRFRegister(rflib.MCSM1, 0x0C)
+            self.assertNotIn(rflib.RFST_SRX, modes)
+
     def test_hop_timing(self):
         """The time per channel is as close as the timer allows."""
         with simulated() as (dongle, _):
@@ -284,11 +333,28 @@ class CorrectionTests(unittest.TestCase):
                 actual = dongle.hop_period()
                 self.assertAlmostEqual(actual / period, 1, delta=tolerance)
 
-    def test_short_hop_lists_fill_the_table(self):
-        """No old channel remains behind a list shorter than the table."""
+    def test_a_round_is_as_long_as_the_hop_list(self):
+        """The firmware's round of 83 hops is changed in its memory."""
         with simulated() as (dongle, handle):
-            self.assertEqual(dongle.load_channels([5, 9, 12]), 83)
+            for channels in ([5, 9, 12], list(range(100)), [7]):
+                self.assertEqual(dongle.load_channels(channels), len(channels))
+                self.assertEqual(handle.mac[3:6], [len(channels)] * 2 + [0])
+                self.assertEqual(list(dongle.getChannels()[0]), channels)
+
+    def test_short_hop_lists_fill_the_table(self):
+        """Without the round's address, no old channel remains behind a short list."""
+        with simulated() as (dongle, handle):
+            with patch.object(dongle, "_hop_memory", return_value=None):
+                self.assertEqual(dongle.load_channels([5, 9, 12]), 83)
             self.assertEqual(set(handle.channels[:83]), {5, 9, 12})
+
+    def test_memory_is_only_changed_in_a_certain_place(self):
+        """Two places that could be the hopping state are as bad as none."""
+        with simulated() as (dongle, handle):
+            state = dongle.send(rflib.APP_NIC, rflib.FHSS_GET_MAC_DATA, b"")[0]
+            self.assertEqual(dongle._hop_memory(), 0xFC21)
+            handle.memory[0xF100 : 0xF100 + len(state)] = state
+            self.assertIsNone(dongle._hop_memory())
 
 
 class TransmitTests(unittest.TestCase):
@@ -338,18 +404,48 @@ class TransmitTests(unittest.TestCase):
 
         threading.Thread(target=act).start()
 
-    def test_packet_can_be_aborted(self):
-        """A control request ends a packet; a command would hang the firmware."""
+    def test_a_packet_on_the_air_is_left_alone(self):
+        """Nothing can end it, and a command would crash the firmware."""
         with simulated() as (dongle, handle):
             self._slow(dongle)
-            self._during_a_packet(handle, dongle.abort)
-            with self.assertRaises(TransmissionStopped):
+            left = []
+            self._during_a_packet(handle, lambda: left.append(dongle.abort()))
+            dongle.transmit(bytes(250))
+            self.assertTrue(1 < left[0] < 3, left)
+            self.assertEqual((len(handle.sent), handle.hung), (1, False))
+            self.assertEqual(dongle.abort(), 0)
+            with self.assertRaisesRegex(TransmissionStopped, "before it began"):
                 dongle.transmit(bytes(250))
+
+    def test_commands_wait_for_a_packet_that_nobody_waits_for(self):
+        """A raw command may time out while its packet is still on the air."""
+        with simulated() as (dongle, handle):
+            self._slow(dongle)
+            frame = b"\x64\0\0\0\0\0" + bytes(100)
+            with self.assertRaises(DongleTimeout):
+                dongle.send(rflib.APP_NIC, rflib.NIC_XMIT, frame, 50)
+            self.assertTrue(handle.transmitting)
+            self.assertEqual(dongle.getPartNum(), 0x11)
+            self.assertEqual((len(handle.sent), handle.hung), (1, False))
+            self.assertEqual(dongle.patience, 0)
+
+    def test_a_long_frame_is_cut_short(self):
+        """Between its pieces the firmware accepts commands."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmDRate(4800)
+            dongle.makePktFLEN(250)
+            before = dongle.snapshot().configuration
+            threading.Timer(0.2, dongle.abort).start()
+            started = time.monotonic()
+            with self.assertRaisesRegex(TransmissionStopped, "before it was complete"):
+                dongle.transmit(bytes(5000))
+            self.assertLess(time.monotonic() - started, 4)
             self.assertEqual((handle.sent, handle.hung), ([], False))
             self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
+            self.assertEqual(dongle.snapshot().configuration, before)
 
     def _delay_commands(self, handle, seconds):
-        """Return a patch that lets control requests overtake commands."""
+        """Return a patch that delivers commands late."""
         write = handle.bulkWrite
 
         def late(*args):
@@ -359,18 +455,18 @@ class TransmitTests(unittest.TestCase):
 
         return patch.object(handle, "bulkWrite", late)
 
-    def test_aborting_a_packet_before_it_starts(self):
-        """The request to stop may reach the firmware before the packet does."""
+    def test_stopping_while_a_packet_starts(self):
+        """The request may come just before the packet reaches the firmware."""
         with simulated() as (dongle, handle):
             self._slow(dongle)
             with self._delay_commands(handle, 0.05):
                 threading.Timer(0.02, dongle.abort).start()
-                with self.assertRaises(TransmissionStopped):
+                with suppress(TransmissionStopped):
                     dongle.transmit(bytes(250))
-            self.assertEqual((handle.sent, handle.hung), ([], False))
+            self.assertFalse(handle.hung)
 
     def test_closing_during_a_packet_is_safe(self):
-        """Closing first ends the packet, so the firmware keeps answering."""
+        """Closing waits for its end, so the firmware keeps answering."""
         for early in (False, True):
             with self.subTest(early=early):
                 handle = SimulatedDongle([])
@@ -385,7 +481,7 @@ class TransmitTests(unittest.TestCase):
                     with self.assertRaises((DongleLost, TransmissionStopped)):
                         dongle.transmit(bytes(250))
                     dongle.close()
-                self.assertEqual((handle.sent, handle.hung), ([], False))
+                self.assertFalse(handle.hung or handle.transmitting)
                 self.assertEqual(handle.mode, rflib.RFST_SIDLE)
 
     def test_continuous_mode_is_guarded(self):
@@ -431,12 +527,53 @@ class HoppingTests(unittest.TestCase):
         with simulated() as (dongle, handle):
             dongle.load_channels([20, 7, 33])
             seen = []
-            for _ in range(83):
+            for _ in range(84):
                 channel = dongle.nextChannel()[0][0]
                 self.assertEqual(handle.memory[rflib.CHANNR], channel)
                 seen.append(channel)
             self.assertEqual(seen[:4], [7, 33, 20, 7])
             self.assertEqual(seen[-1], 20)
+
+    def test_hopping_begins_on_a_hop_channel(self):
+        """The first dwell and the first beacon do not go to another channel."""
+        with simulated() as (dongle, handle):
+            for start in (
+                dongle.startHopping,
+                lambda: dongle.setFHSSstate(rflib.FHSS_STATE_SYNCINGMASTER),
+            ):
+                dongle.load_channels([20, 7, 33])
+                dongle.setChannel(0)
+                start()
+                self.assertEqual(handle.memory[rflib.CHANNR], 20)
+                self.assertTrue(dongle.check_hopping())
+                dongle.stopHopping()
+
+    def test_hopping_ends_with_the_session(self):
+        """A master does not go on sending beacons when nobody watches it."""
+        with simulated() as (dongle, handle):
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNC_MASTER)
+            self.assertTrue(dongle.check_hopping())
+            dongle.close()
+            self.assertEqual(handle.mac[0], rflib.FHSS_STATE_NONHOPPING)
+            self.assertFalse(handle.memory[rflib.X_T2CTL] & 0x10)
+
+    def test_old_packets_do_not_disturb_hopping(self):
+        """What a long frame or an earlier session left is neither sent nor in the way."""
+        with simulated() as (dongle, handle):
+            dongle.makePktFLEN(4)
+            for size in (241, 600, 480, 720):
+                dongle.RFxmitLong(bytes(size))
+                handle.sent.clear()
+                dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+                self.assertEqual(handle.sent, [])
+                for payload in (b"one!", b"two!", b"end!"):
+                    dongle.FHSSxmit(payload)
+                    self.assertEqual(from_bits(handle.sent[-1].bits)[-4:], payload)
+                dongle.setFHSSstate(rflib.FHSS_STATE_NONHOPPING)
+            for _ in range(2):
+                rflib.RfCat.FHSSxmit(dongle, b"old!")
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            self.assertEqual(len(handle.sent), 3)
 
     def test_packets_while_hopping(self):
         """Only packets that the firmware sends intact are accepted."""
@@ -452,6 +589,7 @@ class HoppingTests(unittest.TestCase):
             with self.assertRaisesRegex(CommandError, "at most 240"):
                 dongle.FHSSxmit(bytes(241))
             dongle.makePktVLEN(20)
+            dongle.snapshot()
             with self.assertRaisesRegex(CommandError, "variable-length"):
                 dongle.FHSSxmit(b"\x01\x02")
 
@@ -459,9 +597,13 @@ class HoppingTests(unittest.TestCase):
         """The firmware's answer is the same for a queued and a dropped packet."""
         with simulated() as (dongle, handle):
             dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
-            with patch.object(handle, "_run_timer"):
-                dongle.FHSSxmit(b"one")
-                dongle.FHSSxmit(b"two")
+            with (
+                patch.object(handle, "_run_timer"),
+                patch("ctrfcat.hopping.SENDING_MARGIN", -1),
+            ):
+                for data in (b"one", b"two"):
+                    with self.assertRaisesRegex(CommandError, "still waits"):
+                        dongle.FHSSxmit(data)
                 with self.assertRaisesRegex(CommandError, "already waiting"):
                     dongle.FHSSxmit(b"three")
 
@@ -472,6 +614,9 @@ class HoppingTests(unittest.TestCase):
             dongle.mac_SyncCell()
             self.assertEqual(handle.memory[rflib.CHANNR], 20)
             self.assertEqual(handle.mac[0], rflib.FHSS_STATE_SYNCHING)
+            # The timer stopped in the cycle of a master's beacon.
+            self.assertEqual(handle.mac[2], 1)
+            self.assertFalse(dongle.check_hopping())
             with self.assertRaises(CommandError):
                 dongle.mac_SyncCell(7)
 
@@ -516,6 +661,29 @@ class SimulatorTests(unittest.TestCase):
                 with self.assertRaises(DongleTimeout):
                     dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 500)
 
+    def test_starting_ends_large_block_mode(self):
+        """Another program may have left it on, and nothing shows that."""
+        with simulated() as (dongle, handle):
+            handle.blocksize = 300
+            dongle.close()
+            again = Dongle(handle)
+            self.assertEqual((handle.blocksize, again.getMARCSTATE()[1]), (0, 13))
+            again.close()
+
+    def test_the_preamble_check_replaces_the_sync_word(self):
+        """Only what begins with a preamble arrives, and noise does not."""
+        with simulated() as (dongle, handle):
+            dongle.makePktFLEN(20)
+            sent = transmitted(dongle.snapshot(), bytes(20))
+            dongle.setMdmSyncMode(0)
+            dongle.setPktPQT(2)
+            handle.air(replace(sent, bits=sent.bits.lstrip("10")))
+            with self.assertRaises(DongleTimeout):
+                dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 100)
+            handle.air(sent)
+            packet = dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 2000)[0]
+            self.assertIn(b"\x0c\x4e", packet)
+
     def test_gate_opens_after_a_replay(self):
         """A captured button press, sent again, opens the gate."""
         gate = Gate()
@@ -526,6 +694,7 @@ class SimulatorTests(unittest.TestCase):
             dongle.setMdmDRate(2400)
             dongle.setMdmSyncMode(SyncMode("CARRIER").value)
             dongle.setEnablePktCRC(False)
+            dongle.setPktPQT(0)
             dongle.makePktFLEN(90)
             capture = dongle.recv(rflib.APP_NIC, rflib.NIC_RECV, 2000)[0]
             dongle.setMdmSyncMode(0)

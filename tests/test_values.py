@@ -100,10 +100,19 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(Payload("text:HALLO"), b"HALLO")
         self.assertEqual(Payload("bits:1110 1000"), b"\xe8")
         self.assertEqual(Payload("a53c"), HexBytes("a53c"))
+        self.assertEqual(Payload("0xbe 0b10101100 0d10"), b"\xbe\xac\x0a")
+
+    def test_hex_may_start_like_a_prefix(self):
+        """Every byte that a payload can begin with is read as it is shown."""
+        for first in range(256):
+            for data in (bytes([first]), bytes([first, 1]), bytes([first, 0x22, 0xD0])):
+                for separator in ("", " ", ":", "-", "_"):
+                    text = data.hex(separator) if separator else data.hex()
+                    self.assertEqual(Payload(text), data, text)
 
     def test_bad_payloads(self):
         """Half bytes and other characters are rejected."""
-        for text in ("abc", "xyz", "bits:12", ""):
+        for text in ("abc", "0b1", "0d1", "xyz", "a:b", "bits:12", ""):
             with self.subTest(text=text), self.assertRaises(CommandValidationError):
                 Payload(text)
 

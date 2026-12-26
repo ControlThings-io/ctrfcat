@@ -252,7 +252,7 @@ class UsbTests(AppTestCase):
             ("dongle codes", "Last error:  0x00  none"),
             ("dongle address", "USB address: 5"),
             ("memory peek 0xdf00 --bytecount 2 --ep0", "0c 4e"),
-            ("memory poke 0xdf02 40 --ep0", ""),
+            ("memory poke 0xdf02 40", ""),
             ("register get PKTLEN", "0x40"),
             ("radio xmit text:HALLO", "|HALLO|"),
             ("packet set flen 500", "500"),
@@ -274,6 +274,16 @@ class UsbTests(AppTestCase):
         self.assertEqual((self.first.handles, self.second.handles), (0, 1))
         self.assertIn("902.000 MHz", self.app.describe_state())
         self.assertNotIn("LOST", self.shown)
+
+    async def test_resetting_the_port_revives_a_stuck_dongle(self):
+        """It answers nothing, so it can only be started in safe mode."""
+        self.second.firmware.hung = True
+        with patch("ctrfcat.dongle.PING_TIMEOUT", 20):
+            await self.assert_refused("dongle start 1", "--safe.*dongle reset --usb")
+        with patch("ctrfcat.connection.RESTART_DELAY", 0.01):
+            await self.run_all("dongle start 1 --safe", "dongle reset --usb")
+        self.assertEqual((self.first.resets, self.second.resets), (0, 1))
+        self.assertIn("1 of 1 ping", await self.run_command("dongle ping --count 1"))
 
     async def test_an_index_means_the_same_dongle_after_a_reset(self):
         """The first one gets the highest address, but it stays the first."""

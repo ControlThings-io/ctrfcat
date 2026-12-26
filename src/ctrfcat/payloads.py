@@ -1,14 +1,36 @@
 """Payload input and safe payload rendering shared by every radio command."""
 
+import re
+
 from ctui import CommandValidationError, HexBytes
 
 LINE_BYTES = 32
+# Pairs of hex digits, either with one separator throughout or with any spaces.
+_PAIRS = re.compile(r"[0-9a-f]{2}(?:([:_-])[0-9a-f]{2}(?:\1[0-9a-f]{2})*)?", re.I)
+_DIGITS = re.compile(r"[0-9a-f]+", re.I)
+
+
+def parse_hex(text: str) -> bytes:
+    """Return bytes from hex in any of ctui's notations.
+
+    HexBytes takes 0b and 0d at the start of plain hex for a number's base. It
+    refuses 0b1122 and reads 0b01 as one byte. Payloads often start with these bytes,
+    and ctrfcat shows them that way, so digits alone always mean hex here.
+    """
+    digits = "".join(text.split())
+    if _PAIRS.fullmatch(digits):
+        digits = re.sub("[:_-]", "", digits)
+    if _DIGITS.fullmatch(digits):
+        if len(digits) % 2:
+            raise ValueError("hexadecimal input must contain complete byte pairs")
+        return bytes.fromhex(digits)
+    return bytes(HexBytes(text))
 
 
 class Payload(bytes):
     """Bytes entered as hexadecimal, as text:..., or as bits:....
 
-    Plain input uses ctui's HexBytes notations. text: takes the rest literally as
+    Plain input is hex, as parse_hex reads it. text: takes the rest literally as
     UTF-8. bits: takes ones and zeros, ignoring spaces, and pads the final byte
     with zeros because the radio only handles whole bytes.
     """
@@ -24,7 +46,7 @@ class Payload(bytes):
             data = cls._bits(rest)
         else:
             try:
-                data = bytes(HexBytes(value))
+                data = parse_hex(value)
             except ValueError as error:
                 raise CommandValidationError(
                     f"payload must be hex, text:..., or bits:...: {error}"

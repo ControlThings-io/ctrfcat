@@ -114,7 +114,7 @@ class ProfileTests(unittest.TestCase):
             ],
         )
         names = [row[0] for row in compare_profiles(first, TEMPLATES["ook-433"])]
-        self.assertEqual(names[:3], ["Frequency", "Modulation", "Data rate"])
+        self.assertEqual(names[:3], ["Frequency", "Clear channel", "Modulation"])
         self.assertNotIn("FREND0", names)
 
     def test_texts(self):

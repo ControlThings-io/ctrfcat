@@ -22,7 +22,8 @@ from ctrfcat.formatting import printable
 CLOSE_TIMEOUT = 5
 # The firmware restarts one second after it acknowledged the request.
 RESTART_DELAY = 2
-RESTART_TIMEOUT = 12
+# Some computers need several attempts to recognize the dongle again.
+RESTART_TIMEOUT = 30
 
 
 def guarded(func: Callable[[], Any]) -> Any:
@@ -158,10 +159,11 @@ class Connection:
             for dongle in held:
                 dongle.close()
 
+        patience = max((dongle.patience for dongle in held), default=0)
         closing = asyncio.get_running_loop().run_in_executor(worker, release)
         worker.shutdown(wait=False)
         try:
-            await asyncio.wait_for(asyncio.shield(closing), CLOSE_TIMEOUT)
+            await asyncio.wait_for(asyncio.shield(closing), CLOSE_TIMEOUT + patience)
         except TimeoutError as error:
             raise CommandError(
                 "The dongle did not stop in time; unplug it before using it again"
@@ -178,10 +180,18 @@ class Connection:
         finally:
             await self.close()
 
-    async def restart(self, request: Callable[[Dongle], Any]) -> None:
-        """Restart the firmware with request, then open the same dongle again."""
+    async def restart(self, usb_only: bool = False) -> None:
+        """Restart the firmware, then open the same dongle again.
+
+        usb_only resets the USB port instead. That makes firmware listen again which
+        is stuck on a command, and needs no answer from it.
+        """
         found = self.found
-        await self.leave(request)
+        if usb_only:
+            await self.close()
+            await asyncio.to_thread(found.reset)
+        else:
+            await self.leave(Dongle.RESET)
         if found.simulated:
             await self.open(SIMULATOR)
             return

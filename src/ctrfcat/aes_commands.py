@@ -1,9 +1,10 @@
 """Commands for the AES coprocessor, which can encrypt and decrypt packets."""
 
+import rflib
 from ctui import Argument, CommandResult, command
 
 from ctrfcat.core import RadioApp
-from ctrfcat.dongle import Dongle
+from ctrfcat.dongle import AES_MODE, STREAM_MODES, Dongle
 from ctrfcat.formatting import aligned
 from ctrfcat.options import AesMode, Inbound, Outbound
 from ctrfcat.payloads import AesBlock
@@ -11,6 +12,14 @@ from ctrfcat.payloads import AesBlock
 ZEROS = AesBlock(bytes(16))
 # The mode byte holds the block mode in its upper half and the directions below.
 OUTBOUND, INBOUND = 0x0C, 0x03
+ECB_NOTE = (
+    "RfCat's firmware handles the last 16 bytes of each packet as if the mode were "
+    "CBC, so no device, not even another RfCat, can read them"
+)
+STREAM_NOTE = (
+    "RfCat's firmware gets this mode wrong. No device, not even another RfCat, can "
+    "read what it sends, and it can't read others"
+)
 BLOCK = "16 bytes in hex; all zeros if omitted"
 
 
@@ -62,11 +71,15 @@ class AesCommands(RadioApp):
         """Turn encryption on in a mode, after setting key and IV.
 
         The radio pads data to 16 bytes, and nothing in a received packet tells how
-        many bytes are padding.
+        many bytes are padding. CBC and CBCMAC follow the standard. After CFB, OFB,
+        or CTR, only dongle reset allows another key or IV.
         """
         value = mode.value | inbound.value | outbound.value
         await self.operate(Dongle.setAESmode, value)
-        return CommandResult.append(describe_mode(value))
+        notes = [ECB_NOTE] if mode.value == rflib.ENCCS_MODE_ECB else []
+        if mode.value in STREAM_MODES:
+            notes = [STREAM_NOTE]
+        return self.with_notes(describe_mode(value), notes)
 
     @command(
         name="aes set key",
@@ -94,5 +107,10 @@ class AesCommands(RadioApp):
     @command(name="aes off")
     async def aes_off(self):
         """Send and receive packets without encryption; the key stays set."""
-        await self.operate(Dongle.setAESmode, 0)
+
+        def stop(dongle: Dongle) -> None:
+            """Keep the mode's name, which tells the next session what was used."""
+            dongle.setAESmode(dongle.getAESmode()[0][0] & AES_MODE)
+
+        await self.operate(stop)
         return CommandResult.append("AES: off")

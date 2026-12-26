@@ -140,7 +140,7 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
 
     @property
     def freqest(self) -> float:
-        """Return the measured offset of the last FSK or MSK packet in Hz."""
+        """Return by how much an FSK or MSK signal is off now, in Hz."""
         return signed(self["FREQEST"]) * self.clock / 2**14
 
     @property
@@ -203,6 +203,11 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
             body *= 2
         total = (preamble + sync if sync else 0) + body
         return total * 8 * (1 + self.bits("MDMCFG2", "MANCHESTER_EN")) / self.drate
+
+    @property
+    def unqualified(self) -> bool:
+        """Return whether even noise is received as packets."""
+        return self.syncmode == 0 and not self.bits("PKTCTRL1", "PQT")
 
     @property
     def cca(self) -> dict[str, int]:
@@ -317,6 +322,12 @@ class RadioSettings:  # pylint: disable=too-many-public-methods
                 "calculate chanbw"
             )
             notes.append(Note(("chanbw", "deviatn", "drate", "modulation"), text))
+        if quality := self.bits("PKTCTRL1", "PQT") if self.syncmode & 3 == 0 else 0:
+            text = (
+                f"Without a sync word, only what follows {4 * quality} alternating "
+                "bits is received; use packet set pqt 0 to receive everything"
+            )
+            notes.append(Note(("pqt", "syncmode"), text))
         if name == "ASK_OOK" and (
             self.bits("FREND0", "PA_POWER") == 0
             or self["PA_TABLE0"] == self["PA_TABLE1"]
@@ -595,7 +606,7 @@ SETTINGS = {
             "radio",
             "freqest",
             "Measured offset",
-            "Frequency error of the last FSK or MSK packet",
+            "Frequency error of an FSK or MSK signal while it lasts",
             lambda radio: radio.freqest,
             lambda radio: format_hertz(radio.freqest),
         ),
@@ -753,7 +764,7 @@ SETTINGS = {
             "packet",
             "pqt",
             "Preamble quality",
-            "Preamble bits required before a sync word counts, in steps of four",
+            "Alternating bits required before a packet, in steps of four",
             lambda radio: radio.bits("PKTCTRL1", "PQT"),
             lambda radio: (
                 f"{radio.bits('PKTCTRL1', 'PQT')}  "

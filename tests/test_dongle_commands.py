@@ -121,7 +121,7 @@ class DongleCommandTests(AppTestCase):
         self.assertIsNot(self.handle, first)
         self.assertFalse(self.app.jobs.running)
         self.assertIn("CC1111", await self.run_command("dongle status"))
-        await self.run_command("dongle reset --ep0")
+        await self.run_command("dongle reset --usb")
         self.assertNotIn("LOST", self.shown)
 
     async def test_bootloader(self):
@@ -217,7 +217,7 @@ class DongleCommandTests(AppTestCase):
             await self.run_command("dongle ping --ep0 --count 1"), "^1 of 1 ping "
         )
         self.assertIn("Last error", await self.run_command("dongle codes"))
-        self.assertIn("RESET", await self.run_command("dongle reset --ep0"))
+        self.assertIn("RESET", await self.run_command("dongle reset --usb"))
 
     async def test_firmware_that_does_not_answer(self):
         """A failed start leaves nothing open and explains itself."""
