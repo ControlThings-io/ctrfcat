@@ -31,7 +31,7 @@ from ctrfcat.formatting import (
 from ctrfcat.jobs import Job
 from ctrfcat.options import SYNC_WORDS, LowballLevel, View
 from ctrfcat.recording import Session
-from ctrfcat.settings import RadioSettings, rssi_dbm
+from ctrfcat.settings import RadioSettings, check_range, rssi_dbm
 from ctrfcat.units import format_dbm, format_megahertz, format_seconds
 
 # Seconds until a waiting job notices that it should end.
@@ -431,6 +431,7 @@ class ScanJob(ReceiveJob):
 
         def enter(dongle: Dongle) -> RadioSettings:
             """Enter lowball with the data rate that a scan assumes."""
+            check_range("freq", self.freqs[-1], dongle.mhz)
             dongle.lowball(self.level.value)
             dongle.setMdmDRate(self.drate, dongle.mhz)
             dongle.setFreq(self.freq, dongle.mhz)

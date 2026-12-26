@@ -41,7 +41,7 @@ from ctrfcat.recording import Capture, NewCaptureName, complete_captures
 from ctrfcat.settings import RadioSettings
 from ctrfcat.suggestions import Suggestions
 from ctrfcat.traffic_commands import COUNT_REPEATS, GAP, UNIQUE, VIEW, RepeatCount
-from ctrfcat.transmitting import ENDLESS, ENDLESS_WARNING, TransmitJob
+from ctrfcat.transmitting import ENDLESS, ENDLESS_WARNING, TransmitJob, plan
 from ctrfcat.units import Milliseconds, format_seconds
 
 MAX_SHOWN = 200
@@ -280,12 +280,18 @@ class CaptureCommands(RadioApp):
 
     @command(
         name="capture delete",
-        confirmation="Delete the capture {name} with all of its packets?",
-        arguments={"name": NAME},
+        arguments={
+            "name": NAME,
+            "confirm": Argument("Delete without asking", flags=("--confirm",)),
+        },
     )
-    async def capture_delete(self, name: str):
+    async def capture_delete(self, name: str, confirm: bool = False):
         """Delete a capture with all of its packets."""
-        await self.recorder.remove(await self.recorder.find(name))
+        capture = await self.recorder.find(name)
+        question = f"Delete {name} with {plural(capture.packets, 'packet')}?"
+        if not await self.approve(question, confirm):
+            return CommandResult.rejected()
+        await self.recorder.remove(capture)
         return CommandResult.append(f"Capture deleted: {name}")
 
     @command(
@@ -336,6 +342,7 @@ class CaptureCommands(RadioApp):
                 f"set to {radio.summary}. --tune loads the capture's settings"
             )
             self.pane.append(bullets([note], self.pane.columns))
+        plan(max((packet.payload for packet in chosen), key=len), radio)
         delays = _delays(chosen, None if gap is None else gap / 1000)
         what = f"{plural(len(chosen), 'packet')} of {name}"
         if len(chosen) > 1:

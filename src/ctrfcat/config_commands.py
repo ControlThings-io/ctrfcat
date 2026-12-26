@@ -169,12 +169,16 @@ class ConfigCommands(SettingControls):
 
     @command(
         name="radio config delete",
-        confirmation="Delete the saved settings {name}?",
-        arguments={"name": SAVED},
+        arguments={
+            "name": SAVED,
+            "confirm": Argument("Delete without asking", flags=("--confirm",)),
+        },
     )
-    async def radio_config_delete(self, name: str):
+    async def radio_config_delete(self, name: str, confirm: bool = False):
         """Delete saved settings; templates return when the project is loaded."""
         await self.configs.get(name)
+        if not await self.approve(f"Delete the saved settings {name}?", confirm):
+            return CommandResult.rejected()
         await self.configs.delete(name)
         return CommandResult.append(f"Config deleted: {name}")
 

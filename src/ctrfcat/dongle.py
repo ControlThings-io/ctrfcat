@@ -21,7 +21,7 @@ from ctui import CommandError
 
 from ctrfcat.options import power_levels
 from ctrfcat.payloads import ascii_view
-from ctrfcat.settings import RadioSettings
+from ctrfcat.settings import RadioSettings, check_range
 
 DEFAULT_MHZ = 24
 PACKET_SIZE = 64
@@ -406,6 +406,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
 
     def setFreq(self, freq=902000000, mhz=24, radiocfg=None, applyConfig=True):
         """Round to the nearest frequency step; rflib always rounds down."""
+        freq = check_range("freq", freq, mhz)
         super().setFreq(freq + mhz * 1e6 / 2**17, mhz, radiocfg, applyConfig)
 
     def setMaxPower(self, radiocfg=None, invert=False):

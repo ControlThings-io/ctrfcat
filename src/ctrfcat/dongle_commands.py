@@ -25,6 +25,10 @@ from ctrfcat.suggestions import Suggestions, measured, switch
 from ctrfcat.units import Count, Milliseconds, format_milliseconds
 
 PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+BOOTLOADER_WARNING = (
+    "Switch to the bootloader? The dongle then only accepts new firmware until it is "
+    "plugged in again."
+)
 # Code pairs in the memory that rflib checks for CC-Bootloader.
 BOOTLOADER_MARKS = ((0xDF46, 0xF0), (0xDF47, 0x0D))
 WAITS = (("1000", "One second, RfCat's default"), ("5000", "Five seconds"))
@@ -281,16 +285,17 @@ class DongleCommands(RadioApp):
 
     @command(
         name="dongle bootloader",
-        confirmation="Switch to the bootloader? The dongle then only accepts new "
-        "firmware until it is plugged in again.",
+        arguments={"confirm": Argument("Switch without asking", flags=("--confirm",))},
     )
-    async def dongle_bootloader(self):
+    async def dongle_bootloader(self, confirm: bool = False):
         """Switch to the bootloader for a firmware update over USB.
 
         Flash with the tools that come with RfCat's firmware. Unplug the dongle and
         plug it in again to go back without an update.
         """
         self.connection.require()
+        if not await self.approve(BOOTLOADER_WARNING, confirm):
+            return CommandResult.rejected()
         found = self.connection.found
         await self.jobs.stop()
         await self.recorder.close()

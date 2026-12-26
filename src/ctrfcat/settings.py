@@ -332,6 +332,7 @@ def _range(name: str, mhz: int) -> tuple[float, float]:
     """Return the lowest and highest value the registers can express."""
     clock = mhz * 1e6
     return {
+        "freq": (clock * 2**-16, clock * (2**24 - 1) * 2**-16),
         "drate": (clock * 2**-20, clock * 511 * 2**-13),
         "deviatn": (clock * 2**-14, clock * 15 * 2**-10),
         "chanbw": (clock / 448, clock / 32),
@@ -341,18 +342,20 @@ def _range(name: str, mhz: int) -> tuple[float, float]:
     }[name]
 
 
-RANGED = ("drate", "deviatn", "chanbw", "chanspc", "fsif", "fsoffset")
+RANGED = ("freq", "drate", "deviatn", "chanbw", "chanspc", "fsif", "fsoffset")
 
 
 def check_range(name: str, value: float, mhz: int) -> float:
     """Return value, or raise when the chip's registers cannot express it.
 
-    rflib computes a wrong register value instead of failing for most of these.
+    rflib computes a wrong register value instead of failing for most of these. The
+    registers reach far beyond the frequencies that TI specifies.
     """
     low, high = _range(name, mhz)
-    # Accept a value that merely rounds to a limit, such as 53.5 kHz.
-    if value < low - abs(low) * 0.005 or value > high * 1.005:
-        show = format_baud if name == "drate" else format_hertz
+    # Accept a value that merely rounds to a limit, such as a filter of 53.5 kHz.
+    slack = 0 if name == "freq" else 0.005
+    if value < low - abs(low) * slack or value > high * (1 + slack):
+        show = {"freq": format_frequency, "drate": format_baud}.get(name, format_hertz)
         raise CommandError(
             f"{SETTINGS[name].label} must be {show(low)} to {show(high)} on this "
             f"{mhz} MHz chip"

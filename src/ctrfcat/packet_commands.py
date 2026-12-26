@@ -170,9 +170,9 @@ class PacketCommands(SettingControls):
         """Encode payloads before sending, and decode them for display.
 
         This computer does the work, not the radio. Captures keep the bytes that were
-        on the air, so another encoding can be tried on them later.
+        on the air, so another encoding can be tried on them later, also without a
+        dongle.
         """
-        self.connection.require()
         self.encoding = encoding
         self.pane.refresh()
         return CommandResult.append(f"Encoder: {encoding}  ({encoding.option.help})")

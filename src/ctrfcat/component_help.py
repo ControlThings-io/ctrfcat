@@ -78,10 +78,12 @@ hop set channels 1,5,9,13
 hop set period 100
 hop start
 hop status
+hop set state SYNCHED
 hop xmit 0401020304
 hop stop
 
-Channels are steps of modem set chanspc above radio set freq.
+Channels are steps of modem set chanspc above radio set freq. Sending needs a
+state that takes part in the network, such as SYNCHED or SYNC_MASTER.
 Use help hop for the full generated command reference.""",
     "memory": """Memory — read and write the chip's address space.
 
@@ -110,8 +112,8 @@ capture stats listen-1
 capture export listen-1 garage.json
 capture replay listen-1 --packets 3
 
-radio listen, capture, discover, and scan record what they receive. Packets from
-radio xmit and radio recv collect in captures named traffic.
+radio listen, capture, discover, and scan record what they receive. Packets
+from radio xmit and radio recv collect in captures named traffic.
 Use help capture for the full generated command reference.""",
     "bits": """Bits — work out an encoding without the radio.
 
@@ -158,16 +160,16 @@ class ComponentHelp(RadioApp):
     here, and both the terminal and the browser use format_ui_help.
     """
 
-    dongle_overview = _group("dongle", "Find, start, and inspect the hardware")
-    radio_overview = _group("radio", "Tune, listen, transmit, and explore")
-    modem_overview = _group("modem", "Modulation, data rate, and synchronization")
-    packet_overview = _group("packet", "Packet length, checks, and encoding")
-    aes_overview = _group("aes", "Encryption in the radio's coprocessor")
-    hop_overview = _group("hop", "Frequency hopping")
-    memory_overview = _group("memory", "Read and write chip memory")
-    register_overview = _group("register", "Read and write radio registers")
-    capture_overview = _group("capture", "Review and reuse recorded traffic")
-    bits_overview = _group("bits", "Decode payloads without the radio")
+    dongle_overview = _group("dongle", "Find, start, and inspect the hardware.")
+    radio_overview = _group("radio", "Tune, listen, transmit, and explore.")
+    modem_overview = _group("modem", "Set modulation, data rate, and sync word.")
+    packet_overview = _group("packet", "Set packet length, checks, and encoding.")
+    aes_overview = _group("aes", "Encrypt and decrypt packets in the radio.")
+    hop_overview = _group("hop", "Change channels on a fixed schedule.")
+    memory_overview = _group("memory", "Read and write chip memory.")
+    register_overview = _group("register", "Read and write radio registers.")
+    capture_overview = _group("capture", "Review and reuse recorded traffic.")
+    bits_overview = _group("bits", "Decode payloads without the radio.")
     radio_set_group = _group("radio set", GROUPS["radio set"])
     radio_config_group = _group("radio config", GROUPS["radio config"])
     modem_set_group = _group("modem set", GROUPS["modem set"])

@@ -142,6 +142,8 @@ class Integer(int):
     label = "value"
     minimum: int | None = None
     maximum: int | None = None
+    # How messages show the maximum.
+    notation = "d"
 
     def __new__(cls, value):
         """Parse text with an optional 0x, 0o, or 0b prefix, or accept an int."""
@@ -170,9 +172,7 @@ class Integer(int):
         if cls.minimum is None or cls.maximum is None:
             limit = "" if cls.minimum is None else f" of at least {cls.minimum}"
             return f"{cls.label} must be a whole number{limit}, such as 10 or 0x0a"
-        if cls.maximum > 9999:
-            return f"{cls.label} must be {cls.minimum} to {cls.maximum:#x}"
-        return f"{cls.label} must be {cls.minimum} to {cls.maximum}"
+        return f"{cls.label} must be {cls.minimum} to {cls.maximum:{cls.notation}}"
 
 
 class Count(Integer):
@@ -192,6 +192,7 @@ class Word(Integer):
     """An unsigned 16-bit value, such as an XDATA address."""
 
     minimum, maximum = 0, 0xFFFF
+    notation = "#x"
 
 
 class BlockLength(Integer):

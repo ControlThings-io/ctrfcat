@@ -99,6 +99,13 @@ class RadioApp(CtuiApp):
             return await super().dispatch(
                 text, confirmed=confirmed, confirm_callback=confirm_callback
             )
+        except ConfirmationRequired as error:
+            if "--confirm" in str(error):
+                raise
+            # ctui's own commands have no flag, and their question does not say so.
+            raise ConfirmationRequired(
+                f"{error} Add confirm at the end to approve without prompting."
+            ) from error
         finally:
             _approval.reset(token)
             self.pane.flush()
@@ -120,7 +127,11 @@ class RadioApp(CtuiApp):
             argument = item.arguments.get(parameter.name)
             complete = argument and argument.completer
             # Suggestions for values that can be anything are not worth a list here.
-            if not complete or isinstance(complete, PathCompleter):
+            if (
+                not complete
+                or isinstance(complete, PathCompleter)
+                or inspect.iscoroutinefunction(complete)
+            ):
                 continue
             context = CompletionContext(item, parameter, "", {}, self)
             label = ", ".join(argument.flags) or parameter.name
@@ -232,8 +243,8 @@ class RadioApp(CtuiApp):
                 ]
             if dongle.before_lowball:
                 parts.append("lowball")
-            if self.encoding.value:
-                parts.append(f"endec {self.encoding}")
+        if self.encoding.value:
+            parts.append(f"endec {self.encoding}")
         parts += self.jobs.progress
         if self.sending:
             parts.append("transmitting")

@@ -11,11 +11,19 @@ from ctui import CommandError, HexBytes
 
 from ctrfcat.formatting import Packet
 from ctrfcat.options import ExportFormat
-from ctrfcat.recording import Capture, tuning
+from ctrfcat.recording import Capture, read_radio, tuning
 from ctrfcat.settings import RadioSettings
 
 FORMAT = "ctrfcat-capture"
 VERSION = 1
+# What a packet can say about itself, and the type of each value.
+METADATA = {
+    "freq": (int, float),
+    "modulation": str,
+    "drate": (int, float),
+    "rssi_after": (int, float),
+    "hopping": bool,
+}
 SUFFIXES = {".json": "json", ".csv": "csv", ".txt": "hex", ".hex": "hex"}
 COLUMNS = (
     "number",
@@ -124,15 +132,23 @@ def _import_json(document: dict[str, Any]) -> tuple[dict[str, Any], list[Packet]
         if entry["direction"] not in ("rx", "tx"):
             raise ValueError(f"direction {entry['direction']!r}")
         moment = datetime.fromisoformat(entry["time"])
+        metadata = dict(entry.get("metadata") or {})
+        for name, value in metadata.items():
+            if name not in METADATA or not isinstance(value, METADATA[name]):
+                raise ValueError(f"{name} {value!r}")
         packets.append(
             Packet(
                 bytes.fromhex(entry["data"]),
                 moment.timestamp(),
                 entry["direction"],
-                dict(entry.get("metadata") or {}),
+                metadata,
             )
         )
     metadata = {
-        name: document[name] for name in ("name", "activity", "radio") if document[name]
+        name: document[name]
+        for name in ("name", "activity", "radio")
+        if document.get(name)
     }
+    if "radio" in metadata and not read_radio(metadata["radio"]):
+        raise ValueError("the radio settings are not complete")
     return metadata, packets

@@ -1,6 +1,6 @@
 """Commands that search for signals: discover, scan, and spectrum."""
 
-from ctui import Argument, CommandResult, command
+from ctui import Argument, command
 
 from ctrfcat.core import RadioApp, complete_payloads
 from ctrfcat.options import DATA_RATES, FREQUENCIES, SPACINGS, LowballLevel
@@ -215,5 +215,4 @@ class ExploreCommands(RadioApp):
             channels=count,
             duration=duration,
         )
-        result: CommandResult = await self.jobs.start(job)
-        return result
+        return await self.jobs.start(job)

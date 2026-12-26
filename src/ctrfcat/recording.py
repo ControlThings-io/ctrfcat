@@ -18,6 +18,7 @@ from ctui import CommandError, CommandValidationError, CompletionItem
 
 from ctrfcat.formatting import Packet, date_and_time, plural
 from ctrfcat.options import Modulation
+from ctrfcat.registers import WRITABLE_SIZE
 from ctrfcat.settings import RadioSettings
 
 PROTOCOL = "rf"
@@ -64,12 +65,7 @@ class Capture:
     @property
     def radio(self) -> RadioSettings | None:
         """Return the radio settings at the start, when they were recorded."""
-        radio = self.metadata.get("radio") or {}
-        try:
-            registers = bytes.fromhex(radio["registers"])
-            return RadioSettings(registers, radio["mhz"], radio.get("blocksize", 0))
-        except (KeyError, TypeError, ValueError):
-            return None
+        return read_radio(self.metadata.get("radio"))
 
     @property
     def details(self) -> str:
@@ -81,12 +77,27 @@ class Capture:
 
 
 def radio_metadata(radio: RadioSettings) -> dict[str, Any]:
-    """Return settings in the form that Capture.radio reads."""
+    """Return settings in the form that read_radio understands."""
     return {
         "registers": radio.registers.hex(),
         "mhz": radio.mhz,
         "blocksize": radio.blocksize,
     }
+
+
+def read_radio(value: Any) -> RadioSettings | None:
+    """Return settings from a capture's metadata, or None when they are unusable.
+
+    Imported captures and edited projects can contain anything.
+    """
+    try:
+        registers = bytes.fromhex(value["registers"])
+        mhz, blocksize = int(value["mhz"]), int(value.get("blocksize", 0))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    if len(registers) < WRITABLE_SIZE or not 1 <= mhz <= 100 or blocksize < 0:
+        return None
+    return RadioSettings(registers, mhz, blocksize)
 
 
 def tuning(radio: RadioSettings) -> dict[str, Any]:
