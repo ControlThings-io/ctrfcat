@@ -50,6 +50,10 @@ HOP_STATE = 0xFC21
 HOP_FORMAT = "<BHHHHHHHHBBH"
 # Address of the two places for packets that wait for a hop, each with a length byte.
 HOP_QUEUE = 0xF800
+# Address and format of the variables that packets are sent with. The first is the
+# buffer in use, and other than zero after some long frames.
+SENDER = 0xFC7C
+SENDER_FORMAT = "<BBHHHHHHB"
 # What the hop timer counts down from after a packet that lets the dongle join.
 JOINING_COUNT = 250
 QUEUE_STEP = rflib.RF_MAX_TX_CHUNK + 1
@@ -298,6 +302,7 @@ class SimulatedDongle:
         self.memory[BASE + 0x36] = 0x11
         self.memory[USBADDR] = 5
         self.memory[rflib.X_T2PR] = 0xDC
+        self.memory[SENDER + 1] = 1
         self.mode = const.RFST_SRX
         # What the firmware remembers as the radio's state, also after a packet.
         self._status = const.RFST_SRX
@@ -524,7 +529,8 @@ class SimulatedDongle:
                 self.hung = True
                 return None
             length = int.from_bytes(data[:2], "little")
-            signal = transmitted(self.radio, data[6 : 6 + length])
+            packet = data[6 : 6 + length]
+            signal = transmitted(self.radio, self._buffered(packet))
             self.streamed |= bool(self.aes & 8) and self.aes & 0xF0 in STREAM_MODES
             self._strobe(const.RFST_STX)
             self._packet = (signal, time.monotonic() + signal.seconds)
@@ -552,6 +558,16 @@ class SimulatedDongle:
         elif cmd >= const.FHSS_SET_CHANNELS:
             return self._hopping(cmd, data)
         return data
+
+    def _buffered(self, packet: bytes) -> bytes:
+        """Return what is sent for a packet, and note its size as the firmware does."""
+        if self.memory[SENDER]:
+            # The other buffer begins behind the packet.
+            packet = self.noise.randbytes(len(packet))
+        size = len(packet)
+        sizes = size, 0, size, size, 0, 0, 0
+        struct.pack_into("<HHHHHHB", self.memory, SENDER + 2, *sizes)
+        return packet
 
     def _transmit(self, signal: Signal) -> None:
         """Finish a transmission and let the devices react."""
@@ -592,7 +608,13 @@ class SimulatedDongle:
             self.pending, self.pending_length = b"", 0
             if length:
                 self._strobe(self.mode)
+            if length:
+                last = (len(frame) - 1) // rflib.RF_MAX_TX_CHUNK % 2
+                variables = last, 2, 1, 0, QUEUE_STEP, 0, 0, 0, 1
+                struct.pack_into(SENDER_FORMAT, self.memory, SENDER, *variables)
             if len(frame) < length or (length and cut):
+                for place in (0, QUEUE_STEP):
+                    self.memory[HOP_QUEUE + place] = rflib.RF_MAX_TX_CHUNK
                 return b"\xec"
             if length:
                 signal = transmitted(self.radio, frame[:length])

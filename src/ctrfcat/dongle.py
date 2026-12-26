@@ -21,7 +21,7 @@ import rflib
 import usb
 from ctui import CommandError
 
-from ctrfcat.hopping import Hopping
+from ctrfcat.hopping import QUEUE_STEP, RAM, Hopping
 from ctrfcat.options import power_levels
 from ctrfcat.payloads import ascii_view
 from ctrfcat.settings import RadioSettings, check_range, rssi_dbm, signed
@@ -50,6 +50,10 @@ MAX_ERRORS = 10
 # stream lost its place.
 MAX_MESSAGE = 1024
 MAX_COMMAND = 512
+# The variables that the firmware sends with: the current buffer, the number of buffers,
+# the position in it, repeats, the end of the buffer, the length and start of what is
+# repeated, the bytes left, and whether it goes on from buffer to buffer.
+SENDER = struct.Struct("<BBHHHHHHB")
 QUEUE_LIMIT = 5000
 TRANSMIT_ERRORS = {
     0xEC: "the data did not reach the radio in time",
@@ -147,6 +151,8 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         self.before_lowball: RadioSettings | None = None
         self.amplifier: int | None = None
         self._last_radiocfg = b""
+        # Where the firmware keeps the variables that it sends with, once found.
+        self._sender: int | None = None
         try:
             super().__init__(safemode=safemode)
         except BaseException:
@@ -189,6 +195,7 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         self.streamed = self.getAESmode()[0][0] & AES_MODE in STREAM_MODES
         # A previous program may have left this on, and the firmware cannot tell.
         self.send(rflib.APP_NIC, rflib.NIC_SET_RECV_LARGE, bytes(2))
+        self._reset_buffers()
         self.setRfMode(self._rfmode)
 
     def answers(self) -> bool:
@@ -770,6 +777,8 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
                 f"One transmission holds at most {rflib.RF_MAX_TX_LONG} bytes"
             )
         before = self.snapshot()
+        if self.getMACdata()[0] == rflib.FHSS_STATE_NONHOPPING:
+            self.find_queue()
         airtime = before.airtime(LONG_BUFFERS)
         self._long_wait = int((2 * airtime + AIR_MARGIN) * 1000)
         try:
@@ -781,6 +790,7 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
             # After interrupt, close ends the frame instead.
             if not self._interrupted:
                 self._long_wait = 0
+                self._reset_buffers()
                 self.setRFRegister(rflib.PKTLEN, before["PKTLEN"])
                 self.setRFRegister(rflib.PKTCTRL0, before["PKTCTRL0"])
         if code:
@@ -798,6 +808,54 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         idle = struct.pack("<HB", rflib.X_RFST, rflib.RFST_SIDLE)
         self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_POKE, idle, wait)
         self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, b"\0", wait)
+        self._reset_buffers()
+
+    def _reset_buffers(self) -> None:
+        """Let packets be sent from their beginning again after a long frame.
+
+        The firmware sends a long frame from two buffers in turn, and all packets that
+        follow from the one that was the last. If that is the second, they consist of
+        what is in memory behind them. The frame also remains in the hop queue.
+        """
+        self.free_queue()
+        if self._sender is None:
+            memory = self.memory()
+            places = [
+                offset
+                for offset in range(len(memory) - SENDER.size)
+                if _is_sender(*SENDER.unpack_from(memory, offset))
+            ]
+            if len(places) != 1:
+                # Nothing was sent in this way since the chip started, or it is unclear.
+                return
+            self._sender = RAM[0] + places[0]
+        for offset in (0, SENDER.size - 1):
+            self.poke(self._sender + offset, b"\0")
+
+
+# The arguments are the firmware's variables in their order.
+def _is_sender(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    buffer: int,
+    buffers: int,
+    position: int,
+    repeats: int,
+    end: int,
+    repeated: int,
+    offset: int,
+    _left: int,
+    endless: int,
+) -> bool:
+    """Return whether these can be the variables that the firmware sends with.
+
+    The buffer has the size of a queue place after a long frame, and of the packet after
+    a packet. Before the first long frame there is one buffer, and nothing to correct.
+    """
+    return (
+        max(buffer, endless) < buffers == 2
+        and repeats == offset == 0
+        and position <= end
+        and (end == QUEUE_STEP or 0 < end == repeated)
+    )
 
 
 class OffsetMeter:  # pylint: disable=too-few-public-methods

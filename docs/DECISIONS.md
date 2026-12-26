@@ -114,6 +114,10 @@ firmware until the dongle is plugged in again (F25).
 While a dongle hops and sends, commands can stop it from answering (F20). ctrfcat keeps
 them few, and ends hopping when it releases the dongle.
 
+After each long frame, and at the start, ctrfcat corrects one of the firmware's variables
+in memory. Otherwise every following packet can have wrong content (F30). It writes only
+if exactly one place looks right.
+
 ## D08 — Exact values, and advice instead of refusal
 
 Chosen.
@@ -220,8 +224,8 @@ Chosen, because of firmware defects.
 search, which can hang the dongle, and offers no cell ID, which the firmware ignores
 (F12). `hop xmit` needs a fixed packet length (F11).
 
-Hopping in step needs three values that the firmware can't be asked to change: the
-length of a round, the position in it, and its queue (F08, F10, F28). `hopping.py`
+Hopping in step needs four values that the firmware can't be asked to change: the
+length of a round, the position in it, its queue, and the timer (F08, F10, F28). `hopping.py`
 writes them into the chip's memory. The address depends on the build, so it is searched
 for, and nothing is written unless exactly one place matches. Without that, two dongles
 heard each other no more often than by chance.

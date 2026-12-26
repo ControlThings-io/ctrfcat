@@ -363,6 +363,43 @@ class CorrectionTests(unittest.TestCase):
 class TransmitTests(unittest.TestCase):
     """What reaches the air, and what is reported when nothing does."""
 
+    def test_packets_after_a_long_frame(self):
+        """They would consist of what is in memory behind them (F30)."""
+        with simulated() as (dongle, handle):
+            dongle.setMdmSyncMode(0)
+            dongle.setEnablePktCRC(False)
+            dongle.makePktFLEN(4)
+
+            def arrives() -> bool:
+                """Return whether a packet is sent as it is."""
+                dongle.transmit(b"test")
+                return from_bits(handle.sent[-1].bits) == b"test"
+
+            with patch.object(dongle, "_reset_buffers"):
+                dongle.transmit(bytes(300))
+                self.assertFalse(arrives())
+            # As at the start, after another program.
+            dongle._reset_buffers()
+            self.assertTrue(arrives())
+            for size in (256, 300, 480, 481, 721):
+                dongle.transmit(bytes(size))
+                self.assertTrue(arrives(), size)
+            self.assertEqual(dongle._sender, 0xFC7C)
+
+    def test_unclear_variables_are_left_alone(self):
+        """Two places that could be the firmware's variables are as bad as none."""
+        with simulated() as (dongle, handle):
+            dongle._reset_buffers()
+            self.assertIsNone(dongle._sender)
+            with patch.object(dongle, "_reset_buffers"):
+                dongle.transmit(bytes(300))
+            found = handle.memory[0xFC7C:0xFC8B]
+            self.assertEqual(found[0], 1)
+            handle.memory[0xF100:0xF10F] = found
+            dongle._reset_buffers()
+            self.assertIsNone(dongle._sender)
+            self.assertEqual(handle.memory[0xFC7C], 1)
+
     def test_short_and_long_frames(self):
         """Frames of any size are sent whole, without changing packet settings."""
         with simulated() as (dongle, handle):
@@ -623,6 +660,43 @@ class HoppingTests(unittest.TestCase):
                         dongle.FHSSxmit(data)
                 with self.assertRaisesRegex(CommandError, "already waiting"):
                     dongle.FHSSxmit(b"three")
+
+    def test_a_lost_answer_does_not_matter(self):
+        """The packet's own message is enough, and so is an empty queue."""
+        with simulated() as (dongle, handle):
+            dongle.makePktFLEN(4)
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            reply = handle._reply
+
+            def lose(app, cmd, payload):
+                """Send all messages except one to the host."""
+                if lost not in (cmd, payload):
+                    reply(app, cmd, payload)
+
+            for lost in (rflib.FHSS_XMIT, b"FHSSxmit done"):
+                with (
+                    patch.object(handle, "_reply", lose),
+                    patch("ctrfcat.hopping.SENDING_MARGIN", 0),
+                ):
+                    dongle.FHSSxmit(b"test")
+                self.assertEqual(from_bits(handle.sent[-1].bits)[-4:], b"test")
+            self.assertEqual(len(handle.sent), 2)
+
+    def test_a_full_queue_from_before(self):
+        """A long frame's rest is removed, and another program's is reported."""
+        with simulated() as (dongle, handle):
+            dongle.transmit(bytes(300))
+            for place in (0xF800, 0xF800 + 241):
+                handle.memory[place] = 240
+            handle.sent.clear()
+            dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            self.assertEqual(handle.sent, [])
+        with simulated() as (dongle, handle):
+            for place in (0xF800, 0xF800 + 241):
+                handle.memory[place] = 240
+            with self.assertRaisesRegex(CommandError, "dongle reset"):
+                dongle.setFHSSstate(rflib.FHSS_STATE_SYNCHED)
+            self.assertEqual(handle.sent, [])
 
     def test_synchronizing_waits_on_a_hop_channel(self):
         """The radio listens where hopping will continue."""

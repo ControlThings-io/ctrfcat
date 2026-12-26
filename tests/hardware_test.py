@@ -140,12 +140,15 @@ class HardwareTests(AppTestCase):
 
     async def test_long_frames(self):
         """More than 255 bytes arrive in one frame and leave the settings alone."""
-        for size in (256, 480, 512):
+        for size in (256, 480, 512, 300):
             with self.subTest(size=size):
                 await self.both(f"packet set flen {size}")
                 before = await self.first.settings()
                 await self.assert_link(size, 1)
                 self.assertEqual(await self.first.settings(), before)
+                # The firmware would send something else after some sizes (F30).
+                await self.both("packet set flen 20")
+                await self.assert_link()
 
     async def test_repeats(self):
         """Repeats without a pause are one frame, and a gap is kept."""
@@ -213,9 +216,14 @@ class HardwareTests(AppTestCase):
         """The level follows the power, and nothing remains after a stop."""
 
         async def level() -> float:
-            """Return the signal strength at the other dongle in dBm."""
+            """Return the signal strength at the other dongle in dBm.
+
+            It is the highest of a few, since the receiver measures nothing for a
+            moment after each of the packets that transmit mode consists of.
+            """
             await asyncio.sleep(0.1)
-            return float((await self.second("radio get rssi")).split()[2])
+            texts = [await self.second("radio get rssi") for _ in range(5)]
+            return max(float(text.split()[2]) for text in texts)
 
         levels = []
         for power in ("0x12", "0x34", "0x60"):
@@ -236,21 +244,24 @@ class HardwareTests(AppTestCase):
         await self.first("radio set cca 3 --absthresh 7")
         await self.second("radio set power 0x60", "radio set mode tx --confirm")
         await asyncio.sleep(0.1)
-        try:
-            text = await self.first("radio xmit 01")
-        except CommandError as error:
-            text = str(error)
-        self.assertIn("channel was busy", text, self.first.dongle.getDebugCodes())
+
+        async def refused(tries: int) -> int:
+            """Return how many packets are kept back."""
+            count = 0
+            for _ in range(tries):
+                try:
+                    await self.first("radio xmit 01")
+                except CommandError as error:
+                    self.assertIn("channel was busy", str(error))
+                    count += 1
+            return count
+
+        # The receiver measures nothing for a moment after each packet that it hears.
+        self.assertGreater(await refused(5), 2)
         await self.second("radio stop")
         await asyncio.sleep(0.1)
         # Another device nearby may transmit at the same time.
-        refused = 0
-        for _ in range(20):
-            try:
-                await self.first("radio xmit 01")
-            except CommandError:
-                refused += 1
-        self.assertLess(refused, 5)
+        self.assertLess(await refused(20), 5)
 
     async def test_adjusting_the_offset(self):
         """The error is measured while a packet arrives."""

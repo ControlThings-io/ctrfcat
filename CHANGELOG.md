@@ -35,7 +35,7 @@ First version of ctrfcat, ControlThings RFCat.
 - A single packet of up to 255 bytes can't be stopped before it ends.
 - RfCat's firmware may need `dongle reset` before it takes another AES key, and only its
   CBC and CBC-MAC modes work with other devices.
-- RfCat's firmware can stop answering while it hops and transmits. `dongle reset --usb`
-  or plugging the dongle in again helps.
+- RfCat's firmware can stop answering when it gets many commands while it hops. Plugging
+  the dongle in again helps, and sometimes `dongle reset --usb`.
 - RfCat's firmware doesn't deliver signal strength for each packet. `--rssi` shows the
   channel level just after it.

@@ -9,6 +9,7 @@ import os
 import struct
 import time
 from collections.abc import Callable
+from contextlib import suppress
 
 import rflib
 from ctui import CommandError
@@ -39,6 +40,8 @@ JOINING_TICKS = 6
 SPARE_TICKS = 32
 # What the firmware logs after a packet, and the seconds that one may take at most.
 SENT = "FHSSxmit done"
+# What it logs instead of queueing a third packet.
+FULL = "still waiting"
 SENDING_MARGIN = 1
 # States in which the firmware sends packets queued with FHSSxmit.
 SENDING_STATES = (
@@ -94,35 +97,65 @@ class Hopping(rflib.RfCat):
                 return address
         return None
 
-    def _find(self, data: bytes) -> int | None:
-        """Return the only address of some bytes in the chip's memory, or None."""
-        memory = b"".join(
+    def memory(self) -> bytes:
+        """Return the chip's memory for variables, which begins at RAM[0]."""
+        return b"".join(
             self.peek(address, PEEK_SIZE) for address in range(*RAM, PEEK_SIZE)
         )
+
+    def _find(self, data: bytes) -> int | None:
+        """Return the only address of some bytes in the chip's memory, or None."""
+        memory = self.memory()
         return RAM[0] + memory.index(data) if memory.count(data) == 1 else None
 
-    def _empty_queue(self) -> None:
-        """Forget packets that wait for a hop, before the timer starts.
+    def find_queue(self) -> int | None:
+        """Look for the queue once, and return the address of the hopping state.
 
-        Those from before the last stop would be sent now. A long frame uses the same
-        memory and leaves it so that one packet stays behind until the next is queued.
+        Nothing may hop yet. A packet that nothing sends shows where the queue is, if
+        one of the two places is free.
         """
         state = self._hop_memory()
-        if state is None:
-            return
+        if state is None or self._queue:
+            return state
         for place in (0, 1):
-            if self._queue:
-                break
-            # A packet that nothing sends yet shows where the queue is, if it fits.
             self.poke(state + QUEUE_OFFSET, bytes(2 * [place]))
             packet = bytes([QUEUE_MARK]) + os.urandom(QUEUE_MARK)
             super().FHSSxmit(packet[1:])
             if found := self._find(packet):
                 self._queue = found - place * QUEUE_STEP
+                self.free_queue()
+                break
+        return state
+
+    def free_queue(self) -> None:
+        """Mark both places of the queue as free, if it was found."""
         if self._queue:
             for place in (0, 1):
                 self.poke(self._queue + place * QUEUE_STEP, b"\0")
+
+    def _empty_queue(self) -> None:
+        """Forget packets that wait for a hop, before the timer starts.
+
+        Those from before the last stop would be sent now, and another dongle would
+        take them for a beacon. A long frame uses the same memory.
+        """
+        started = time.time()
+        state = self.find_queue()
+        if state is None:
+            return
+        if not self._queue and self._logged(started, FULL):
+            raise CommandError(
+                "Another program left packets in the dongle's hop queue. Use dongle "
+                "reset to clear it"
+            )
+        self.free_queue()
         self.poke(state + QUEUE_OFFSET, bytes(2))
+
+    def _waiting(self) -> bool:
+        """Return whether a packet waits for a hop, or whether that is unknown."""
+        return not self._queue or any(
+            self.peek(self._queue + place * QUEUE_STEP)[0] for place in (0, 1)
+        )
 
     def hop_cycle(self) -> tuple[float, float]:
         """Return the milliseconds of a timer cycle, and of sending a packet."""
@@ -258,20 +291,27 @@ class Hopping(rflib.RfCat):
                 "packet set flen, and start the data with its length byte"
             )
         started = time.time()
-        reply = super().FHSSxmit(data)
-        if self._logged(started, "still waiting"):
+        deadline = time.monotonic() + self._period / 1000 + SENDING_MARGIN
+        # A packet that is sent at once can take the place of the answer (F20).
+        with suppress(rflib.ChipconUsbTimeoutException):
+            wait = max(1, int(self._period + SENDING_MARGIN * 1000))
+            message = bytes([len(data)]) + data
+            self.send(rflib.APP_NIC, rflib.FHSS_XMIT, message, wait)
+        if self._logged(started, FULL):
             raise CommandError("Two packets are already waiting for the next hops")
         # A command that arrives while the timer sends can stop the chip for good, so
         # wait for the end. There are at least three cycles in a period.
-        deadline = time.monotonic() + self._period / 1000 + SENDING_MARGIN
         while not self._logged(started, SENT):
             if time.monotonic() > deadline:
+                if not self._waiting():
+                    # Only the firmware's message was lost.
+                    break
                 raise CommandError(
                     "The packet still waits for its turn, because the hop timer does "
                     "not run as expected. Use hop stop to forget it"
                 )
             time.sleep(0.002)
-        return reply
+        return bytes([len(data)]), time.time()
 
     def hop_period(self) -> float:
         """Return the time spent on each channel, in milliseconds."""

@@ -111,6 +111,7 @@ cosmetic or rare.
 | [F27](#f27) | An interrupted reception spoils the next packet | Medium | yes |
 | [F28](#f28) | A dongle that joins a hopping network does not stay in step | High | yes |
 | [F29](#f29) | After a packet, transmit mode does nothing | High | yes |
+| [F30](#f30) | After some long frames, every packet has wrong content | High | yes |
 
 ## Suggestions for a fork or for reports
 
@@ -120,9 +121,9 @@ cosmetic or rare.
 2. **A library that can be embedded** needs L01 to L05: raise instead of retrying,
    exiting, or printing, and add `close()`. ctrfcat's `src/ctrfcat/dongle.py` is a
    working example with one reader thread instead of three threads.
-3. **Firmware fixes** need new firmware on every dongle. F03, F04, and F25 matter most,
-   since they can hang it until it is plugged in again, and F24, since a working reset
-   would make that harmless; F01, F02, and F05 come next, since they affect every
+3. **Firmware fixes** need new firmware on every dongle. F03, F04, F25, and F30 matter
+   most, since they hang the dongle or send garbage, and F24, since a working reset
+   would make that harmless; F01, F02, F05, and F29 come next, since they affect every
    transmission; F08, F20, and F28 decide whether hopping is usable at all.
 4. **Features worth adding** to the firmware: RSSI, LQI, and the frequency error of
    each received packet (F16), and a command that sets the hop sequence length (F08).
@@ -792,8 +793,28 @@ until another packet arrives or another mode is set. On two YARD Stick Ones this
 each time after a short packet, but not after frames of 256 bytes or more. Leaving transmit mode has the same effect about
 half of the time.
 
+Transmit mode is no plain carrier either, but packets of what is in memory, with
+preamble and sync word. A receiver with the same settings hears them.
+
 - Fix: compare with `MARCSTATE`, or restore `rf_status` when a packet ends.
 - ctrfcat: `Dongle.setRfMode` goes through idle mode first.
+
+#### F30
+
+**After some long frames, every packet has wrong content.** `cc1111rf.c:214 transmit`,
+`:614`
+
+A long frame is sent from two buffers of 240 bytes in turn, and `rfTxCurBufIdx` says
+which one is in use. Only `transmit_long` sets it back. `transmit` uses it too, so if a
+long frame ended in the second buffer, every packet after it consists of what is in
+memory behind it. That is the case after 256 to 480 bytes, 721 to 960 bytes, and so on.
+The host is told that all is well. On two YARD Stick Ones no packet arrived after such a
+frame, not even in the next session, until a frame of another size was sent.
+
+- Fix: `rfTxCurBufIdx = 0` in `transmit`.
+- ctrfcat: `Dongle._reset_buffers` does this in the chip's memory after each long frame
+  and at the start. It looks for the only place where the variables fit, since the
+  address depends on the build.
 
 ### Memory access
 
@@ -978,6 +999,8 @@ times they had to be plugged in again.
 - ctrfcat: shows a note when a cycle is too short for a packet, sends no command right
   after hopping starts, and stops hopping when it releases the dongle. `Dongle.FHSSxmit`
   waits for the firmware's message that the packet was sent. Beacons remain a risk.
+  Either this message or the answer to the command can get lost when the timer sends at
+  that moment, so one of them is enough, or an empty queue.
 
 #### F28
 
