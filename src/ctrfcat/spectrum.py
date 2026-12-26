@@ -15,11 +15,10 @@ from ctui import CommandError
 
 from ctrfcat.dongle import Checkpoint, Dongle
 from ctrfcat.formatting import plural
-from ctrfcat.jobs import Job
+from ctrfcat.jobs import POLL, Job
 from ctrfcat.settings import RadioSettings, band_text, check_range, rssi_dbm
 from ctrfcat.units import format_hertz, format_megahertz, format_seconds
 
-POLL = 0.2
 # Seconds without a sweep until the dongle counts as stuck. The longest takes 0.5 s.
 SILENCE = 5
 DRAW_INTERVAL = 0.1
@@ -283,12 +282,15 @@ class SpectrumJob(Job):
 
     async def finish(self) -> None:
         """Restore the radio and the window, and keep the last picture."""
-        if self.point and self.app.connection.connected:
-            await self.app.connection.run(self._stop)
-        self.app.pane.restore()
-        if self.done:
-            chart = self.chart.render(self.app.pane.columns, FINAL_ROWS, live=False)
-            self.app.pane.append(f"{self._heading()}\n{self.notes}{chart}")
+        pane = self.app.pane
+        try:
+            if self.point and self.app.connection.connected:
+                await self.app.connection.run(self._stop)
+        finally:
+            pane.restore()
+            if self.done:
+                chart = self.chart.render(pane.columns, FINAL_ROWS, live=False)
+                pane.append(f"{self._heading()}\n{self.notes}{chart}")
 
     def _stop(self, dongle: Dongle) -> None:
         """End the sweeps, and return to the settings from before."""

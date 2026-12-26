@@ -30,6 +30,9 @@ PACKET_SIZE = 64
 READ_SIZE = 512
 READ_TIMEOUT = 100
 PING_TIMEOUT = 500
+# Seconds until aborting a packet gives up, and between two attempts.
+ABORT_TIMEOUT = 1
+ABORT_INTERVAL = 0.02
 MAX_ERRORS = 10
 # The firmware never sends more in one message, so a larger length means that the
 # stream lost its place.
@@ -235,14 +238,23 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         its stack overflows. It handles control requests like this one safely.
         """
         self.stop_sending.set()
-        if self._on_air:
-            self.ep0Poke(rflib.X_RFST, bytes([rflib.RFST_SIDLE]))
+        self._end_packet(lambda: not self._on_air)
 
     def _silence(self) -> None:
-        """Abort a packet nobody waits for, so that commands are safe again."""
+        """End a packet that nobody waits for, so that commands are safe again."""
+        address = rflib.APP_NIC, rflib.NIC_XMIT
         with suppress(CommandError):
-            self.abort()
-        time.sleep(0.05)
+            self._end_packet(lambda: bool(self.recvAll(*address)))
+
+    def _end_packet(self, ended: Callable[[], bool]) -> None:
+        """Make the radio leave transmit mode, until ended returns true.
+
+        A request that overtakes the packet has no effect, so one is not enough.
+        """
+        deadline = time.monotonic() + ABORT_TIMEOUT
+        while not ended() and time.monotonic() < deadline:
+            self.ep0Poke(rflib.X_RFST, bytes([rflib.RFST_SIDLE]))
+            time.sleep(ABORT_INTERVAL)
 
     def interrupt(self) -> None:
         """Make calls that are waiting for the dongle fail now, before close."""
@@ -621,12 +633,13 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
 
     def _transmit_packet(self, data: bytes, airtime: float) -> None:
         """Send up to 255 bytes; leave the radio able to take commands on failure."""
-        if self.stop_sending.is_set():
-            return
         started = time.time()
         frame = struct.pack("<HHH", len(data), 0, 0) + data
+        # From here on abort interrupts the packet, so nothing falls between the two.
         self._on_air = True
         try:
+            if self.stop_sending.is_set():
+                return
             self.send(rflib.APP_NIC, rflib.NIC_XMIT, frame, int(airtime * 2000) + 3000)
         except DongleTimeout as error:
             if self._logged(started, "FHSSxmit"):

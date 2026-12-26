@@ -6,12 +6,16 @@ command line the next command waits for it.
 """
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 
 from ctui import CommandError, CommandResult
 
 from ctrfcat.formatting import Packet
 from ctrfcat.units import format_seconds
 
+# Seconds until something that waits for the dongle notices that it should end.
+POLL = 0.2
 STOP_TIMEOUT = 10
 STOP_KEY = "f8"
 
@@ -24,11 +28,12 @@ class Job:
     prepare or work failed, so it must check what there is to undo.
 
     An exclusive job changes the radio for its own purposes, so other commands may
-    not use the radio meanwhile. The other jobs leave it as the user sets it: one may
-    listen while another transmits.
+    not use the radio meanwhile. The other jobs leave it as the user sets it, and run
+    beside each other when their roles differ: one receives while another transmits.
     """
 
     title = "Job"
+    role = "receive"
     exclusive = True
 
     def __init__(self, app, count: int | None = None, duration: float | None = None):
@@ -40,7 +45,7 @@ class Job:
         self.reason = ""
         self.error: Exception | None = None
         self.stopping = asyncio.Event()
-        self.task: asyncio.Task | None = None
+        self.task: asyncio.Future | None = None
         self.started = 0.0
 
     @property
@@ -49,9 +54,18 @@ class Job:
         return asyncio.get_running_loop().time() - self.started
 
     @property
+    def waited(self) -> float:
+        """Return the time that passed, but not more than what was asked for."""
+        return (
+            self.elapsed if self.duration is None else min(self.elapsed, self.duration)
+        )
+
+    @property
     def progress(self) -> str:
         """Return a short text for the status bar."""
-        return self.title
+        if self.count is None:
+            return self.title
+        return f"{self.title}: {self.done} of {self.count}"
 
     @property
     def ending(self) -> str:
@@ -151,9 +165,10 @@ class JobRunner:
     """Run jobs that can share the radio, and end them all."""
 
     def __init__(self, app):
-        """Start without a job."""
+        """Start without a job; stops counts how often stop was called."""
         self.app = app
         self.running: list[Job] = []
+        self.stops = 0
 
     @property
     def progress(self) -> list[str]:
@@ -177,9 +192,36 @@ class JobRunner:
         """Offer a transmitted packet to the jobs; return whether one showed it."""
         return any(job.sent(packet) for job in self.running)
 
+    def admit(self, job: Job) -> None:
+        """Raise when a running job does not allow this one beside it."""
+        twin = any(other.role == job.role for other in self.running)
+        self.check(alone=job.exclusive or twin)
+
+    @contextmanager
+    def attend(self, title: str, role: str, **limits) -> Iterator[Job]:
+        """List work that the calling command does by itself as a job.
+
+        The status bar then shows it, other jobs respect it, and stop ends it. The
+        command must check expired often, because stop waits for it to leave.
+        """
+        job = Job(self.app, **limits)
+        job.title, job.role, job.exclusive = title, role, False
+        self.admit(job)
+        loop = asyncio.get_running_loop()
+        job.started, job.task = loop.time(), loop.create_future()
+        self.running.append(job)
+        self.app.pane.refresh()
+        try:
+            yield job
+        finally:
+            self.running.remove(job)
+            if not job.task.done():
+                job.task.set_result(None)
+            self.app.pane.refresh()
+
     async def start(self, job: Job) -> CommandResult:
         """Start a job; on the command line, also wait until it ends."""
-        self.check(alone=job.exclusive or self.find(type(job)) is not None)
+        self.admit(job)
         self.app.connection.require()
         loop = asyncio.get_running_loop()
         self.running.append(job)
@@ -207,13 +249,16 @@ class JobRunner:
 
     async def stop(self, reason: str = "stopped") -> list[Job]:
         """End every running job, and return them."""
+        self.stops += 1
         jobs = list(self.running)
         for job in jobs:
             job.stop(reason)
         dongle = self.app.connection.dongle
         if jobs and dongle and not dongle.lost:
-            # Without this, a packet on the air would have to end first.
-            await asyncio.to_thread(dongle.abort)
+            # Without this, a packet on the air would have to end first. If it fails,
+            # that is what happens.
+            with suppress(CommandError):
+                await asyncio.to_thread(dongle.abort)
         if tasks := {job.task for job in jobs if job.task}:
             _, late = await asyncio.wait(tasks, timeout=STOP_TIMEOUT)
             for task in late:

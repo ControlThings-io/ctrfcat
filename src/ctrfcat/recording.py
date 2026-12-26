@@ -22,6 +22,8 @@ from ctrfcat.registers import WRITABLE_SIZE
 from ctrfcat.settings import RadioSettings
 
 PROTOCOL = "rf"
+# What can go wrong with the project file, such as a full disk.
+STORAGE_ERRORS = (sqlite3.Error, OSError)
 WRITE_DELAY = 0.5
 WRITE_SIZE = 250
 
@@ -131,7 +133,7 @@ class Recorder:
 
     Writing each packet by itself would cost three transactions. Packets reach the
     database within half a second instead. A failed write must not stop the radio,
-    so it is only reported through warn.
+    so it is only reported through warn. Only begin raises, before a job starts.
     """
 
     def __init__(self, backend, warn: Callable[[str], None]):
@@ -149,23 +151,22 @@ class Recorder:
         self, activity: str, name: str | None, radio: RadioSettings, **details
     ) -> Session:
         """Create a capture; without a name, number it after its activity."""
-        names = {capture.name for capture in await self.captures()}
-        if name is None:
-            number = 1
-            while (name := f"{activity}-{number}") in names:
-                number += 1
-        elif name in names:
-            raise CommandError(
-                f"Capture {name} exists. Choose another name, or use capture delete "
-                f"{name} first"
-            )
-        metadata = {
-            "name": name,
-            "activity": activity,
-            "radio": radio_metadata(radio),
-            **details,
-        }
-        identifier = await self.backend.records.start_session(PROTOCOL, metadata)
+        details = {"radio": radio_metadata(radio), **details}
+        try:
+            names = {capture.name for capture in await self.captures()}
+            if name is None:
+                number = 1
+                while (name := f"{activity}-{number}") in names:
+                    number += 1
+            elif name in names:
+                raise CommandError(
+                    f"Capture {name} exists. Choose another name, or use capture "
+                    f"delete {name} first"
+                )
+            metadata = {"name": name, "activity": activity, **details}
+            identifier = await self.backend.records.start_session(PROTOCOL, metadata)
+        except STORAGE_ERRORS as error:
+            raise CommandError(f"Cannot record in this project: {error}") from error
         return Session(identifier, name, activity, radio)
 
     async def add(self, packet: Packet, radio: RadioSettings) -> None:
@@ -175,11 +176,9 @@ class Recorder:
         packet and ends when the dongle is stopped or the project changes. A packet
         notes the tuning where it is no longer the one its capture started with.
         """
-        session = self.job
+        session = self.job or await self._collect_traffic(radio)
         if session is None:
-            if self.traffic is None:
-                self.traffic = await self.begin("traffic", None, radio)
-            session = self.traffic
+            return
         started = tuning(session.radio)
         packet.metadata |= {
             name: value
@@ -194,6 +193,19 @@ class Recorder:
         elif self._writer is None:
             self._writer = asyncio.create_task(self._write_soon())
 
+    async def _collect_traffic(self, radio: RadioSettings) -> Session | None:
+        """Return the traffic capture, or None after a warning.
+
+        Several packets can need a new one at the same time.
+        """
+        async with self._lock:
+            if self.traffic is None:
+                try:
+                    self.traffic = await self.begin("traffic", None, radio)
+                except CommandError as error:
+                    self.warn(str(error))
+            return self.traffic
+
     async def _write_soon(self) -> None:
         """Write whatever arrived within the delay."""
         await asyncio.sleep(WRITE_DELAY)
@@ -204,12 +216,19 @@ class Recorder:
         """Write every waiting packet now."""
         async with self._lock:
             for session in (self.job, self.traffic):
-                if session and session.pending:
-                    packets, session.pending = session.pending, []
-                    try:
-                        await self._write(session.id, packets)
-                    except (sqlite3.Error, OSError, CommandError) as error:
-                        self.warn(f"Recording failed: {error}")
+                if session:
+                    await self._save(session)
+
+    async def _save(self, session: Session) -> None:
+        """Write a session's waiting packets, or warn that they are lost."""
+        packets, session.pending = session.pending, []
+        if not packets:
+            return
+        try:
+            await self._write(session.id, packets)
+        except STORAGE_ERRORS as error:
+            lost = plural(len(packets), "packet")
+            self.warn(f"Recording failed, {lost} not saved: {error}")
 
     async def _write(self, identifier: int, packets: list[Packet]) -> None:
         """Insert packets into a session in one transaction."""
@@ -235,15 +254,21 @@ class Recorder:
 
     async def end(self, session: Session) -> None:
         """Finish a capture; one without packets leaves no trace."""
-        await self.flush()
-        if session is self.job:
-            self.job = None
-        if session is self.traffic:
-            self.traffic = None
-        if session.count:
-            await self.backend.records.end_session(session.id)
-        else:
-            await self.delete(session.id)
+        async with self._lock:
+            while session.pending:
+                # More packets can arrive while some are being written.
+                await self._save(session)
+            if session is self.job:
+                self.job = None
+            if session is self.traffic:
+                self.traffic = None
+        try:
+            if session.count:
+                await self.backend.records.end_session(session.id)
+            else:
+                await self.delete(session.id)
+        except STORAGE_ERRORS as error:
+            self.warn(f"Capture {session.name} was not completed: {error}")
 
     async def close(self) -> None:
         """Finish every open capture, before the project changes or closes."""

@@ -16,13 +16,13 @@ from ctrfcat.discovery import (
     describe_dongles,
     find_dongles,
 )
-from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
-from ctrfcat.formatting import aligned, clock, plural
+from ctrfcat.dongle import Dongle, DongleLost
+from ctrfcat.formatting import aligned, clock, plural, printable
 from ctrfcat.options import USB_COMMANDS, UsbApp, UsbCommand, usb_commands
 from ctrfcat.payloads import Payload, hex_lines
 from ctrfcat.profiles import LAST_PROFILE, compare_profiles, describe_profile
 from ctrfcat.suggestions import Suggestions, measured, switch
-from ctrfcat.units import Count, Milliseconds, format_milliseconds
+from ctrfcat.units import Count, Milliseconds, format_milliseconds, format_seconds
 
 PING_DATA = Payload("text:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 # The chip's USB address register. rflib's ep0GetAddr returns flash memory instead.
@@ -150,6 +150,7 @@ class DongleCommands(RadioApp):
         """
         if self.connection.dongle and self.connection.dongle.lost:
             await self.release()
+        self.connection.require_closed()
         dongles = []
         if device.lower() != "sim":
             dongles = await asyncio.to_thread(find_dongles, usb_id)
@@ -206,7 +207,7 @@ class DongleCommands(RadioApp):
             ("USB ID", "" if found.simulated else found.usb_name),
             ("Chip", f"{dongle.chipstr}, {dongle.mhz} MHz crystal"),
             ("Firmware", self.connection.firmware),
-            ("Compiler", compiler.rstrip(b"\0").decode("ascii", "replace")),
+            ("Compiler", printable(compiler.decode("ascii", "replace"))),
             ("Firmware serial", serial.hex()),
             ("Bootloader", "CC-Bootloader" if present else "not installed"),
             ("RfCat library", f"{version('rfcat')} (rflib {rflib.RFLIB_VERSION})"),
@@ -236,27 +237,29 @@ class DongleCommands(RadioApp):
     ):
         """Check the USB connection: send data, compare the echo, and time it."""
 
-        def work(dongle: Dongle) -> list[float]:
-            """Return the duration of every request that was answered correctly."""
-            times = []
-            for _ in range(count):
-                started = time.perf_counter()
-                try:
-                    if ep0:
-                        good = _ping_control(dongle)
-                    else:
-                        address = rflib.APP_SYSTEM, rflib.SYS_CMD_PING
-                        good = dongle.send(*address, data, wait)[0] == data
-                except DongleLost:
-                    raise
-                except CommandError:
-                    good = False
-                if good:
-                    times.append((time.perf_counter() - started) * 1000)
-            return times
+        def ping(dongle: Dongle) -> float | None:
+            """Return the milliseconds until the right answer came, or None."""
+            started = time.perf_counter()
+            try:
+                if ep0:
+                    good = _ping_control(dongle)
+                else:
+                    address = rflib.APP_SYSTEM, rflib.SYS_CMD_PING
+                    good = dongle.send(*address, data, wait)[0] == data
+            except DongleLost:
+                raise
+            except CommandError:
+                good = False
+            return (time.perf_counter() - started) * 1000 if good else None
 
-        times = await self.operate(work)
-        text = f"{len(times)} of {plural(count, 'ping')} answered correctly"
+        self.connection.require()
+        results = []
+        with self.jobs.attend("Ping", "ping", count=count) as job:
+            while not job.expired():
+                results.append(await self.connection.run(ping))
+                job.done += 1
+        times = [result for result in results if result is not None]
+        text = f"{len(times)} of {plural(job.done, 'ping')} answered correctly"
         if times:
             text += (
                 f"; min {min(times):.1f} ms, average {sum(times) / len(times):.1f} ms, "
@@ -426,15 +429,13 @@ class DongleCommands(RadioApp):
                 for payload, _ in messages
             ]
             return CommandResult.append("\n".join(lines) or "No messages are waiting")
-        try:
-            reply, _ = await asyncio.to_thread(
-                dongle.recv, application.value, cmd, wait
-            )
-        except DongleTimeout:
+        with self.jobs.attend("Receive", "receive", duration=wait / 1000) as job:
+            message = await self.await_message(job, application.value, cmd)
+        if message is None:
             return CommandResult.append(
-                f"No message within {format_milliseconds(wait)}"
+                f"No message within {format_seconds(job.waited)}"
             )
-        return CommandResult.append(_message_text(application.value, cmd, reply))
+        return CommandResult.append(_message_text(application.value, cmd, message[0]))
 
 
 def _message_text(app: int, cmd: int | None, payload: bytes) -> str:

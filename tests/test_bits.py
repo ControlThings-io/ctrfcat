@@ -135,6 +135,8 @@ class SearchTests(unittest.TestCase):
             with self.subTest(data=data[:4]):
                 self.assertEqual(bits.find_gap([data]), 0)
         self.assertEqual(bits.split_frames(bytes(4), 8), [])
+        (frame,) = bits.split_frames(b"\1\0\0\x80", 10**12)
+        self.assertEqual((frame.start, len(frame.bits)), (7, 18))
 
     def test_uneven_pulses(self):
         """Durations that vary by a symbol do not hide the pauses."""

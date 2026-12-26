@@ -4,13 +4,14 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from ctui import CommandValidationError
+from ctui import CommandError, CommandValidationError
 from support import AppTestCase, busy, simulated
 
 from ctrfcat.bits import from_bits
+from ctrfcat.dongle import Dongle
 from ctrfcat.receiving import Criteria, RegExp
 from ctrfcat.simulator import Gate, Sensor
-from ctrfcat.spectrum import SpectrumChart
+from ctrfcat.spectrum import SpectrumChart, SpectrumJob
 
 SETTINGS = 0xDF00, 0xDF32
 
@@ -101,6 +102,30 @@ class DiscoverTests(ExploreTestCase):
         await self.run_command("radio stop")
         self.assertIn("Discover ended: stopped", self.shown)
 
+    async def test_problems_at_the_end(self):
+        """Results are shown even if the radio or the project does not cooperate."""
+        await self.start("radio set freq 868M")
+        before = self.registers
+        search = "radio discover --syncwords"
+        packet = bytes.fromhex("aaaaaaaa2dd40102")
+        records = self.app.backend.records
+        with patch.object(records, "end_session", side_effect=OSError("disk full")):
+            await self.run_command(search)
+            self.handle.inject(packet)
+            await self.until("possible sync words: 2DD4")
+            await self.run_command("radio stop")
+        self.assertIn("Capture discover-1 was not completed: disk full", self.shown)
+        self.assertEqual(self.registers, before)
+        self.assertEqual(self.shown.count("Try them with"), 1)
+        with patch.object(Dongle, "rewind", side_effect=CommandError("no answer")):
+            await self.run_command(search)
+            self.handle.inject(packet)
+            await self.until("(?s)Recording as discover-2.*sync words: 2DD4")
+            await self.run_command("radio stop")
+        self.assertIn("stopped, but cleaning up failed: no answer", self.shown)
+        self.assertEqual(self.shown.count("Try them with"), 2)
+        self.assertIsNone(self.app.recorder.job)
+
     async def test_expressions(self):
         """Mistakes in a regular expression are explained."""
         with self.assertRaisesRegex(CommandValidationError, "expression is not valid"):
@@ -157,6 +182,29 @@ class ScanTests(ExploreTestCase):
         self.assertIn("  902.000 ", self.shown)
         self.assertRegex(self.shown, r"Scan ended: stopped \(nothing received")
 
+    async def test_a_scan_without_waiting(self):
+        """Zero seconds still measure the level once on each frequency."""
+        await self.start()
+        await self.run_command(
+            "radio scan --basefreq 914M --count 5 --delaysec 0 --passes 2"
+        )
+        await self.idle()
+        report = self.shown.partition("Pass 2 complete.\n")[2].splitlines()
+        self.assertEqual(len([row for row in report if "dBm" in row]), 5)
+
+    async def test_limits(self):
+        """Impossible scans are refused before anything changes."""
+        await self.start()
+        before = self.registers
+        for options, pattern in (
+            ("--count 10001", "count must be 1 to 10000"),
+            ("--drate 2M", "Data rate must be"),
+            ("--basefreq 6G --count 1000", "Frequency must be"),
+        ):
+            with self.subTest(options=options):
+                await self.assert_refused(f"radio scan {options}", pattern)
+        self.assertEqual((self.registers, self.app.jobs.running), (before, []))
+
 
 class SpectrumTests(ExploreTestCase):
     """The spectrum display."""
@@ -202,6 +250,19 @@ class SpectrumTests(ExploreTestCase):
             self.handle.sweep = 0
             await self.idle()
         self.assertIn("Spectrum ended: The dongle sends no spectrum data", self.shown)
+
+    async def test_the_window_returns_in_any_case(self):
+        """The text comes back even if the radio cannot be restored."""
+        await self.start("radio specan --count 20")
+        await asyncio.sleep(0.2)
+        with (
+            patch.object(SpectrumJob, "_stop", side_effect=CommandError("no answer")),
+            patch.object(self.app.pane, "restore") as restore,
+        ):
+            await self.run_command("radio stop")
+        restore.assert_called_once()
+        self.assertIn("Peaks: ", self.shown)
+        self.assertIn("cleaning up failed: no answer", self.shown)
 
 
 class ChartTests(unittest.TestCase):

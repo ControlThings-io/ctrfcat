@@ -3,6 +3,7 @@
 import asyncio
 import unittest
 
+from ctui import CommandError
 from support import AppTestCase, busy
 
 from ctrfcat.simulator import Sensor
@@ -130,6 +131,25 @@ class TransmitTests(AppTestCase):
             await asyncio.wait_for(sending, 2)
         self.assertIn("Frequency", await self.run_command("radio get freq"))
 
+    async def test_stopping_drops_what_waits(self):
+        """A packet that waits for another one to end is not sent after a stop."""
+        await self.start("modem set drate 1200", "modem set syncmode NONE")
+        await self.run_command("packet set flen")
+        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 255}"))
+        await asyncio.sleep(0.05)
+        waiting = asyncio.create_task(self.run_command("radio xmit 02"))
+        await self.run_command("radio xmit 03 --repeat 2 --gap 5")
+        await asyncio.sleep(0.05)
+        self.assertEqual(await self.run_command("radio stop"), "")
+        with self.assertRaisesRegex(CommandError, "before the transmission was compl"):
+            await sending
+        with self.assertRaisesRegex(CommandError, "before the transmission began"):
+            await waiting
+        await self.until(r"Transmit ended: stopped \(0 packets")
+        self.assertEqual(self.handle.sent, [])
+        await self.run_command("radio xmit 04")
+        self.assertEqual(self.sent_bytes(), [b"\4"])
+
     async def test_testtx(self):
         """The test packet repeats at an interval, and without a count asks."""
         await self.start(*FAST, "modem set syncmode NONE")
@@ -169,6 +189,32 @@ class ReceiveTests(AppTestCase):
         await self.run_command("radio recv --blocksize 400 --timeout 20")
         self.assertEqual(self.app.connection.dongle.blocksize, before)
         await self.assert_refused("radio recv --blocksize 600", "1 to 512")
+
+    async def test_a_long_recv_can_be_stopped(self):
+        """It counts as a job, and the block size returns in any case."""
+        await self.start("packet set flen 20")
+        waiting = asyncio.create_task(
+            self.run_command("radio recv --timeout 10m --blocksize 400")
+        )
+        await asyncio.sleep(0.05)
+        self.assertTrue(self.app.describe_state().endswith(" | Receive"))
+        self.assertEqual(self.app.connection.dongle.blocksize, 400)
+        for text in ("radio recv", "radio listen", "radio discover", "dongle recv NIC"):
+            with self.subTest(command=text):
+                await self.assert_refused(text, "Receive is running; use radio stop")
+        self.assertEqual(await self.run_command("radio stop"), "")
+        self.assertRegex(await waiting, r"^No packet within [\d.]+ m?s$")
+        self.assertEqual(self.app.connection.dongle.blocksize, 0)
+        self.assertNotIn("Receive", self.app.describe_state())
+
+    async def test_sending_while_recv_waits(self):
+        """The answer to a packet sent meanwhile is what recv returns."""
+        await self.start()
+        waiting = asyncio.create_task(self.run_command("radio recv --timeout 10s"))
+        await asyncio.sleep(0.05)
+        self.assertIn("TX", await self.run_command("radio xmit 01"))
+        self.handle.inject(b"answer")
+        self.assertIn("|answer|", await waiting)
 
     async def test_recv_explains_when_nothing_can_arrive(self):
         """An idle radio, or a job that shows packets already."""

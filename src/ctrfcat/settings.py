@@ -20,6 +20,7 @@ from ctrfcat.units import (
     Byte,
     Frequency,
     Hertz,
+    PreambleQuality,
     SignedHertz,
     SyncWord,
     format_baud,
@@ -758,7 +759,7 @@ SETTINGS = {
                 f"{radio.bits('PKTCTRL1', 'PQT')}  "
                 f"({4 * radio.bits('PKTCTRL1', 'PQT')} bits)"
             ),
-            Byte,
+            PreambleQuality,
             lambda dongle, value: dongle.setPktPQT(int(value)),
         ),
         Setting(

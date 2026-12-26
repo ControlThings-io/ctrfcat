@@ -375,7 +375,9 @@ class BitsCommands(RadioApp):
         radio = self.connection.dongle and self.connection.dongle.settings
         if drate is None and not radio:
             raise CommandError("Without a dongle, use --drate to give the data rate")
-        rate = drate or radio.drate
+        rate = radio.drate if drate is None else drate
+        if rate < 1:
+            raise CommandError("The data rate must be at least 1 Bd")
         return CommandResult.append(
             f"{pulse_text(data, rate)}\nPositive is high; at {format_baud(rate)}"
         )

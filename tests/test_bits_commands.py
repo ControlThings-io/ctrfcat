@@ -108,6 +108,7 @@ class BitsCommandTests(AppTestCase):
             "\u00b7\u00b7\u00b7\u00b7\u2588\u2588\u2588\u2588",
         )
         await self.assert_refused("bits pulses f0", "use --drate")
+        await self.assert_refused("bits pulses f0 --drate 0", "at least 1 Bd")
         self.assertEqual(
             await self.run_command("bits pulses f0f0 --drate 1000"),
             "+4000 -4000 +4000 -4000\nPositive is high; at 1 kBd",

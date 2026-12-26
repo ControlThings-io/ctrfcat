@@ -342,17 +342,43 @@ class TransmitTests(unittest.TestCase):
             self.assertEqual((handle.sent, handle.hung), ([], False))
             self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
 
+    def _delay_commands(self, handle, seconds):
+        """Return a patch that lets control requests overtake commands."""
+        write = handle.bulkWrite
+
+        def late(*args):
+            """Deliver a command after a moment."""
+            time.sleep(seconds)
+            return write(*args)
+
+        return patch.object(handle, "bulkWrite", late)
+
+    def test_aborting_a_packet_before_it_starts(self):
+        """The request to stop may reach the firmware before the packet does."""
+        with simulated() as (dongle, handle):
+            self._slow(dongle)
+            with self._delay_commands(handle, 0.05):
+                threading.Timer(0.02, dongle.abort).start()
+                with self.assertRaisesRegex(CommandError, "Stopped"):
+                    dongle.transmit(bytes(60))
+            self.assertEqual((handle.sent, handle.hung), ([], False))
+
     def test_closing_during_a_packet_is_safe(self):
         """Closing first ends the packet, so the firmware keeps answering."""
-        handle = SimulatedDongle([])
-        dongle = Dongle(handle)
-        self._slow(dongle)
-        threading.Timer(0.1, dongle.interrupt).start()
-        with self.assertRaises(DongleLost):
-            dongle.transmit(bytes(60))
-        dongle.close()
-        self.assertFalse(handle.hung)
-        self.assertEqual(handle.mode, rflib.RFST_SIDLE)
+        for delay, moment in ((0, 0.1), (0.05, 0.02)):
+            with self.subTest(delay=delay):
+                handle = SimulatedDongle([])
+                dongle = Dongle(handle)
+                self._slow(dongle)
+                with self._delay_commands(handle, delay):
+                    threading.Timer(moment, dongle.interrupt).start()
+                    started = time.monotonic()
+                    with self.assertRaises(DongleLost):
+                        dongle.transmit(bytes(60))
+                    self.assertLess(time.monotonic() - started, 0.4)
+                    dongle.close()
+                self.assertEqual((handle.sent, handle.hung), ([], False))
+                self.assertEqual(handle.mode, rflib.RFST_SIDLE)
 
     def test_continuous_mode_is_guarded(self):
         """Neither a busy channel nor a packet can hang the firmware in TX mode."""

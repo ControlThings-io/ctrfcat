@@ -16,11 +16,18 @@ from ctrfcat.settings import RANGED, SETTINGS, RadioSettings, check_range
 from ctrfcat.units import format_baud, format_frequency, format_hertz
 
 LAST_PROFILE = "last"
+
+
+def _byte(value: float) -> str:
+    """Return a register value in hex, also one that was edited to 192.0."""
+    return f"{int(value):#04x}" if float(value).is_integer() else str(value)
+
+
 _FORMATS = {
     "freq": format_frequency,
     "drate": format_baud,
-    "power": "{:#04x}".format,
-    "addr": "{:#04x}".format,
+    "power": _byte,
+    "addr": _byte,
 }
 # The bits that named settings account for. A comparison shows raw registers only
 # where others differ, and all registers that are not listed here.
@@ -205,7 +212,8 @@ def check_profile(profile: Any, mhz: int) -> dict[str, Any]:
             ) from error
         if name in RANGED:
             check_range(name, values[name], mhz)
-    Encoding(profile.get("endec", "none"))
+    if "endec" in profile:
+        Encoding(profile["endec"])
     if not values and not _registers(profile):
         raise CommandError("This config does not hold radio settings")
     return values

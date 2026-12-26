@@ -17,6 +17,7 @@ from ctui import CommandError
 
 from ctrfcat.discovery import SIMULATOR, Found, choose, find_dongles
 from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
+from ctrfcat.formatting import printable
 
 CLOSE_TIMEOUT = 5
 # The firmware restarts one second after it acknowledged the request.
@@ -59,6 +60,7 @@ class Connection:
         self.firmware = ""
         self._expected = object()
         self._worker: ThreadPoolExecutor | None = None
+        self._held: list[Dongle] = []
 
     @property
     def connected(self) -> bool:
@@ -67,8 +69,7 @@ class Connection:
 
     async def open(self, found: Found, safemode: bool = False) -> None:
         """Open a dongle; a failure leaves the connection closed."""
-        if self.dongle:
-            raise CommandError("A dongle is already started; use dongle stop first")
+        self.require_closed()
         loop = asyncio.get_running_loop()
         self._expected = expected = object()
 
@@ -81,18 +82,30 @@ class Connection:
             """Forward the reader thread's report to the event loop."""
             loop.call_soon_threadsafe(report, reason)
 
-        self._worker = ThreadPoolExecutor(1, thread_name_prefix="rfcat")
+        self._worker = worker = ThreadPoolExecutor(1, thread_name_prefix="rfcat")
+        self._held = held = []
+
+        def start() -> bytes:
+            """Claim the dongle and return what its firmware says about itself."""
+            held.append(Dongle(found.open(), safemode=safemode, on_lost=lost))
+            return b"" if safemode else held[0].getBuildInfo()
+
         try:
-            self.dongle = await self._submit(
-                lambda: Dongle(found.open(), safemode=safemode, on_lost=lost)
-            )
-            if not safemode:
-                build = await self._submit(self.dongle.getBuildInfo)
-                self.firmware = build.rstrip(b"\0").decode("ascii", "replace")
+            build = await self._submit(start)
+            if self._worker is not worker:
+                raise DongleLost("The dongle is being stopped")
         except BaseException:
-            await self.close()
+            if self._worker is worker:
+                await self.close()
             raise
-        self.found = found
+        self.dongle, self.found = held[0], found
+        self.firmware = printable(build.decode("ascii", "replace"))
+
+    def require_closed(self) -> None:
+        """Refuse to start a second dongle, also while the first is starting."""
+        if self._worker:
+            state = "started; use dongle stop first" if self.dongle else "starting"
+            raise CommandError(f"A dongle is already {state}")
 
     async def _submit(self, func: Callable[[], Any]) -> Any:
         """Run func on the worker thread and return its result."""
@@ -124,26 +137,29 @@ class Connection:
             return None
 
     async def close(self) -> None:
-        """Release the dongle, even while a command still waits for it."""
+        """Release the dongle, even while a command waits for it or it is starting."""
         self._expected = object()
-        dongle, self.dongle = self.dongle, None
         worker, self._worker = self._worker, None
-        self.found, self.firmware = None, ""
+        held, self._held = self._held, []
+        self.dongle, self.found, self.firmware = None, None, ""
         if not worker:
             return
+        for dongle in held:
+            dongle.interrupt()
+
+        def release() -> None:
+            """Close what the worker opened; it does this after everything else."""
+            for dongle in held:
+                dongle.close()
+
+        closing = asyncio.get_running_loop().run_in_executor(worker, release)
+        worker.shutdown(wait=False)
         try:
-            if dongle:
-                dongle.interrupt()
-                loop = asyncio.get_running_loop()
-                await asyncio.wait_for(
-                    loop.run_in_executor(worker, dongle.close), CLOSE_TIMEOUT
-                )
+            await asyncio.wait_for(asyncio.shield(closing), CLOSE_TIMEOUT)
         except TimeoutError as error:
             raise CommandError(
                 "The dongle did not stop in time; unplug it before using it again"
             ) from error
-        finally:
-            worker.shutdown(wait=False)
 
     async def leave(self, request: Callable[[Dongle], Any]) -> None:
         """Send a request that makes the dongle disappear, then close it."""
@@ -168,10 +184,7 @@ class Connection:
         reason = "it did not come back"
         while asyncio.get_running_loop().time() < deadline:
             dongles = await asyncio.to_thread(find_dongles, found.usb_id)
-            identity = (found.usb_id, found.serial)
-            for item in dongles:
-                if (item.usb_id, item.serial) != identity:
-                    continue
+            for item in filter(found.same, dongles):
                 try:
                     await self.open(choose(item.target, dongles))
                     return

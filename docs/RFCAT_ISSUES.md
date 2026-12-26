@@ -102,6 +102,7 @@ cosmetic or rare.
 | [F19](#f19) | The beacon reads past its buffer | Low |
 | [F20](#f20) | The hop timer handles USB inside an interrupt | Unknown |
 | [F21](#f21) | `ep0GetAddr` returns flash memory | Low |
+| [F22](#f22) | Dongles share their USB serial number | Medium |
 
 ## Suggestions for a fork or for reports
 
@@ -182,10 +183,10 @@ Addresses are unique per bus only. With two equal ones, `dongles.sort()` compare
 device objects and raises `TypeError`, which L01 then retries forever. The index
 also changes when a dongle is plugged in again.
 
-- Fix: sort by bus and address with a key function, and allow choosing by serial
-  number.
-- ctrfcat: `discovery.find_dongles` sorts by bus and address; `dongle start` accepts
-  an index or a serial number.
+- Fix: sort by bus and port number with a key function. A serial number alone isn't
+  enough (F22).
+- ctrfcat: `discovery.find_dongles` sorts by port, so an index still means the same
+  dongle after it restarts. `dongle start` also accepts a serial number.
 
 #### L06
 
@@ -870,6 +871,21 @@ from address 5 on.
 - Fix: send `&USBADDR`, and only 1 byte. The registers that follow it include flags
   that reading clears.
 - ctrfcat: `dongle address` reads the register with `EP0_CMD_PEEKX`.
+
+#### F22
+
+**Dongles share their USB serial number.** `new_serial.py:11`, `chipcon_usb.c:1502`
+
+The number is compiled into the firmware, so all dongles with one build have the same,
+and the script that sets it no longer counts up. Programs can't tell two dongles apart
+by it. The bootloader has room for a number of its own at `0x13f0`, but reading that
+needs an open connection.
+
+- Fix: build the string descriptor from the bootloader's number at startup, if there
+  is one.
+- ctrfcat: tells dongles apart by USB port. `dongle reset` reconnects to the one on
+  the same port, and completion offers a serial number only when it is unique.
+  `dongle status` shows the bootloader's number as well.
 
 ## Limitations that shaped ctrfcat
 

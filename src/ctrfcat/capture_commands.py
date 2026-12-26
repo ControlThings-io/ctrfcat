@@ -270,7 +270,10 @@ class CaptureCommands(RadioApp):
         metadata, packets = import_text(text, time.time())
         if not packets:
             raise CommandError(f"{path} contains no packets")
-        name = name or NewCaptureName(str(metadata.get("name") or path.stem))
+        try:
+            name = name or NewCaptureName(str(metadata.get("name") or path.stem))
+        except CommandValidationError as error:
+            raise CommandError(f"{error}. Use --name to choose one") from error
         started = metadata.pop("started", None)
         metadata = {"activity": "import", **metadata}
         await self.recorder.store(name, metadata, packets, started)
@@ -340,18 +343,6 @@ class CaptureCommands(RadioApp):
         self.jobs.check()
         capture, chosen = await self._chosen(name, packets, direction)
         endless = repeat == ENDLESS
-        if endless and not await self.approve(ENDLESS_WARNING, confirm):
-            return CommandResult.rejected()
-        radio = await self.operate(Dongle.snapshot)
-        if tune:
-            radio = await self._tune(capture)
-        elif capture.radio and capture.radio.summary != radio.summary:
-            note = (
-                f"{name} was received on {capture.radio.summary}, but the radio is "
-                f"set to {radio.summary}. --tune loads the capture's settings"
-            )
-            self.pane.append(bullets([note], self.pane.columns))
-        plan(max((packet.payload for packet in chosen), key=len), radio)
         delays = _delays(chosen, None if gap is None else gap / 1000)
         what = f"{plural(len(chosen), 'packet')} of {name}"
         if len(chosen) > 1:
@@ -368,7 +359,21 @@ class CaptureCommands(RadioApp):
                     first = False
 
         count = None if endless else len(chosen) * (repeat + 1)
-        return await self.jobs.start(TransmitJob(self, schedule(), what, count=count))
+        job = TransmitJob(self, schedule(), what, count=count)
+        self.jobs.admit(job)
+        if endless and not await self.approve(ENDLESS_WARNING, confirm):
+            return CommandResult.rejected()
+        radio = await self.operate(Dongle.snapshot)
+        if tune:
+            radio = await self._tune(capture)
+        elif capture.radio and capture.radio.summary != radio.summary:
+            note = (
+                f"{name} was received on {capture.radio.summary}, but the radio is "
+                f"set to {radio.summary}. --tune loads the capture's settings"
+            )
+            self.pane.append(bullets([note], self.pane.columns))
+        plan(max((packet.payload for packet in chosen), key=len), radio)
+        return await self.jobs.start(job)
 
     async def _tune(self, capture: Capture) -> RadioSettings:
         """Load the settings of a capture, but keep the output power."""

@@ -45,11 +45,13 @@ class ChannelList(tuple):
                 first, separator, last = part.strip().partition("-")
                 start = int(first, 0)
                 end = int(last, 0) if separator else start
+                if not (0 <= start <= 255 and 0 <= end <= 255):
+                    raise CommandValidationError(cls.expected())
                 step = 1 if end >= start else -1
                 channels += range(start, end + step, step)
         except ValueError as error:
             raise CommandValidationError(cls.expected()) from error
-        if not 1 <= len(channels) <= 255 or not all(0 <= x <= 255 for x in channels):
+        if not 1 <= len(channels) <= 255:
             raise CommandValidationError(cls.expected())
         return super().__new__(cls, channels)
 

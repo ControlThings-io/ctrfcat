@@ -31,7 +31,7 @@ from ctui import (
 from ctrfcat.connection import Connection
 from ctrfcat.dongle import Dongle
 from ctrfcat.formatting import Packet, aligned, bullets, clock, decoded, plural
-from ctrfcat.jobs import JobRunner
+from ctrfcat.jobs import POLL, Job, JobRunner
 from ctrfcat.options import Encoding, RadioMode
 from ctrfcat.output import OutputPane
 from ctrfcat.profiles import LAST_PROFILE, TEMPLATES, describe_profile
@@ -83,6 +83,7 @@ class RadioApp(CtuiApp):
         self._sent_at = 0.0
         self.statusbar = self.describe_state
         self._closing = False
+        self._loss: asyncio.Task | None = None
         self._release: asyncio.Task | None = None
         self.on("command_started", self._before_command)
         for name, values in TEMPLATES.items():
@@ -181,6 +182,17 @@ class RadioApp(CtuiApp):
                 pass
         return packets
 
+    async def await_message(self, job: Job, app: int, cmd: int | None) -> tuple | None:
+        """Return the next (payload, timestamp), or None once job has expired.
+
+        This looks at least once, because a message may have arrived before.
+        """
+        while True:
+            left = max(job.duration - job.elapsed, 0)
+            message = await self.connection.message(app, cmd, min(POLL, left))
+            if message or job.expired():
+                return message
+
     @property
     def sending(self) -> bool:
         """Return whether a transmission is in progress."""
@@ -189,9 +201,13 @@ class RadioApp(CtuiApp):
     async def transmit(self, frame: bytes, **metadata) -> tuple[Packet, bool]:
         """Send bytes as one transmission, and record it.
 
-        Return the packet, and whether a listening job has already shown it.
+        Return the packet, and whether a listening job has already shown it. One that
+        still waits for another to end is given up when radio stop is used.
         """
+        stops = self.jobs.stops
         async with self._air:
+            if self.jobs.stops != stops:
+                raise CommandError("Stopped before the transmission began")
             dongle = self.connection.require()
             dongle.stop_sending.clear()
             packet = Packet(frame, time.time(), "tx", metadata)
@@ -254,7 +270,7 @@ class RadioApp(CtuiApp):
 
     def dongle_lost(self, reason: str) -> None:
         """Clean up after the dongle disappeared; the connection calls this."""
-        self._release = asyncio.create_task(self._report_loss(reason))
+        self._loss = asyncio.create_task(self._report_loss(reason))
 
     async def _report_loss(self, reason: str) -> None:
         """Release a lost dongle and tell the user what remains."""
@@ -268,9 +284,16 @@ class RadioApp(CtuiApp):
     async def release(self, reason: str = "stopped") -> bool:
         """Stop all radio activity and close the dongle.
 
-        Return whether its settings were saved for later. Every step runs even if an
-        earlier one fails, so that the USB device is always released.
+        Return whether its settings were saved for later. Callers at the same time
+        share one release; the later one would otherwise close the dongle that the
+        user starts next.
         """
+        if not self._release or self._release.done():
+            self._release = asyncio.create_task(self._release_dongle(reason))
+        return await asyncio.shield(self._release)
+
+    async def _release_dongle(self, reason: str) -> bool:
+        """Do what release says; the USB device is let go even if a step fails."""
         saved = False
         try:
             await self.jobs.stop(reason)
@@ -302,8 +325,8 @@ class RadioApp(CtuiApp):
     async def on_stop(self) -> None:
         """Stop the radio and finish recording before the project closes."""
         self._closing = True
-        if self._release and not self._release.done():
-            await self._release
+        if self._loss and not self._loss.done():
+            await self._loss
         await self.release("ctrfcat is closing")
         self.pane.flush()
 

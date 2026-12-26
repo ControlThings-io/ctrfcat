@@ -93,6 +93,7 @@ class TransmitJob(Job):
     """
 
     title = "Transmit"
+    role = "transmit"
     exclusive = False
 
     def __init__(

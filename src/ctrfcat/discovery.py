@@ -6,6 +6,9 @@ an allowlist: dongle start --usb-id opens hardware that rflib does not know yet.
 
 import asyncio
 import errno
+import sys
+import threading
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -18,6 +21,7 @@ from rflib import chipcon_usb
 from tabulate import tabulate
 from usb.legacy import DeviceHandle
 
+from ctrfcat.formatting import printable
 from ctrfcat.simulator import SimulatedDongle
 
 try:
@@ -40,12 +44,28 @@ BOOTLOADERS = {
     (0x1D50, 0x604A): "CC1111EMK (Don's Dongle)",
     (0x1D50, 0xECC0): "SRF-Stick",
 }
-UDEV_HELP = "no USB permission; see Linux permissions in the README"
-BOOTLOADER_HELP = "in bootloader mode; flash firmware or plug it in again"
+NO_ACCESS = (
+    "no USB permission; see Linux permissions in the README"
+    if sys.platform.startswith("linux")
+    else "no USB access; another program may be using it"
+)
+NO_DRIVER = "no WinUSB driver; see Installation in the README"
+IN_BOOTLOADER = "in bootloader mode; flash firmware or plug it in again"
+IN_USE = "in use by this session"
 NO_LIBUSB = (
     "libusb was not found, so USB dongles cannot be used. Install libusb 1.0 (apt "
     "install libusb-1.0-0 on Debian and Ubuntu) or the Python package libusb-package"
 )
+
+
+# Windows opens a dongle only once, so a search for suggestions that is still running
+# must not get in the way of the search that starts a dongle.
+_searching = threading.Lock()
+
+
+def _notation(usb_id: tuple[int, int]) -> str:
+    """Return a vendor and product ID like lsusb shows them."""
+    return f"{usb_id[0]:04x}:{usb_id[1]:04x}"
 
 
 class UsbId(tuple):
@@ -65,19 +85,22 @@ class UsbId(tuple):
 
     def __str__(self) -> str:
         """Return the usual notation."""
-        return f"{self[0]:04x}:{self[1]:04x}"
+        return _notation(self)
 
 
 @dataclass(frozen=True)
 class Found:
     """One dongle that is connected now, or the simulated one.
 
+    location is its bus and address, and the address changes whenever it restarts.
+    port is where it is plugged in: the bus, then the port of every hub on the way.
     problem says why it cannot be started, and is empty when it can.
     """
 
     index: int
     usb_id: tuple[int, int] = (0, 0)
     location: tuple[int, int] = (0, 0)
+    port: tuple[int, ...] = ()
     product: str = ""
     maker: str = ""
     serial: str = ""
@@ -95,14 +118,33 @@ class Found:
         return SIMULATED if self.simulated else str(self.index)
 
     @property
+    def place(self) -> str:
+        """Return the USB port like Linux names it, or bus and address without one."""
+        bus, address = self.location
+        ports = ".".join(str(number) for number in self.port[1:])
+        return f"{bus}-{ports}" if ports else f"{bus}:{address}"
+
+    @property
     def usb_name(self) -> str:
         """Return vendor and product ID in the usual notation."""
-        return f"{self.usb_id[0]:04x}:{self.usb_id[1]:04x}"
+        return _notation(self.usb_id)
 
     @property
     def label(self) -> str:
         """Return the product name with its serial number."""
         return self.product + (f" {self.serial}" if self.serial else "")
+
+    def same(self, other: "Found") -> bool:
+        """Return whether other is this dongle, perhaps after a restart.
+
+        Dongles with the same firmware release share their serial number, so only
+        the port tells them apart.
+        """
+        return (self.usb_id, self.serial, self.port) == (
+            other.usb_id,
+            other.serial,
+            other.port,
+        )
 
     @property
     def details(self) -> str:
@@ -112,7 +154,7 @@ class Found:
         parts = [self.product, self.maker]
         if self.serial:
             parts.append(f"serial {self.serial}")
-        parts += [f"USB {self.location[0]}:{self.location[1]}", self.problem]
+        parts += [f"USB port {self.place}", self.problem]
         return " — ".join(part for part in parts if part)
 
     def open(self) -> Any:
@@ -128,7 +170,8 @@ def recognized(devices: list) -> list:
 
     A newer rflib thereby brings its new hardware along. rflib's function searches
     USB itself and, on finding a bootloader, prints a message and exits Python. This
-    runs a copy of it that searches the given list and can do neither.
+    runs a copy of it that searches the given list and can do neither. Should a later
+    function need more than that, only the dongles in MODELS are recognized.
     """
     function = getattr(chipcon_usb, "getRfCatDevices", None)
     if function is None:
@@ -139,22 +182,32 @@ def recognized(devices: list) -> list:
         "print": lambda *_args, **_kwargs: None,
         "exit": lambda *_args: None,
     }
-    return FunctionType(function.__code__, names)()
+    try:
+        return FunctionType(function.__code__, names)()
+    except Exception:  # pylint: disable=broad-exception-caught
+        return []
 
 
-def _texts(device: Any) -> tuple[list[str], str]:
-    """Return maker, product, and serial number, and why they are unreadable."""
+def _inspect(device: Any) -> tuple[list[str], str]:
+    """Return maker, product, and serial number, and why it cannot be started.
+
+    A dongle that does not even answer this can still be started with --safe.
+    """
     texts, problem = ["", "", ""], ""
     try:
+        # This opens the device. pyusb would hide the reason if get_string failed to.
+        device.get_active_configuration()
         for position, index in enumerate(
             (device.iManufacturer, device.iProduct, device.iSerialNumber)
         ):
             if index:
-                texts[position] = (usb.util.get_string(device, index) or "").strip()
-    except (usb.USBError, NotImplementedError, ValueError) as error:
-        # pyusb raises ValueError when it may not read the language list.
-        if getattr(error, "errno", errno.EACCES) == errno.EACCES:
-            problem = UDEV_HELP
+                texts[position] = printable(usb.util.get_string(device, index))
+    except NotImplementedError:
+        problem = NO_DRIVER
+    except (usb.USBError, ValueError) as error:
+        # pyusb raises ValueError when it cannot read the list of languages.
+        if getattr(error, "errno", None) == errno.EACCES:
+            problem = NO_ACCESS
     finally:
         with suppress(usb.USBError, NotImplementedError):
             usb.util.dispose_resources(device)
@@ -175,35 +228,59 @@ def _usb_devices() -> list:
 def find_dongles(
     usb_id: tuple[int, int] | None = None, active: Found | None = None
 ) -> list[Found]:
-    """Return connected dongles ordered by USB bus and address.
+    """Return connected dongles in the order of their USB ports.
+
+    The order by address would change whenever a dongle restarts, and a user who
+    starts dongle 0 again could get another one that looks the same.
 
     usb_id adds one more vendor and product ID. active is the dongle in use now; its
     description is reused, because some systems refuse to open a dongle twice.
     """
-    try:
-        devices = _usb_devices()
-    except usb.USBError as error:
-        raise CommandError(f"Cannot search USB: {error}") from error
+    with _searching:
+        try:
+            devices = _usb_devices()
+        except usb.USBError as error:
+            raise CommandError(f"Cannot search USB: {error}") from error
+        return _describe(devices, usb_id, active)
+
+
+def _port(device: Any) -> tuple[int, ...]:
+    """Return a device's bus and the port numbers on the way to it."""
+    return (device.bus, *(device.port_numbers or ()))
+
+
+def _describe(
+    devices: list, usb_id: tuple[int, int] | None, active: Found | None
+) -> list[Found]:
+    """Return the dongles among all USB devices."""
     known = {id(device) for device in recognized(devices)}
     results: list[Found] = []
-    for device in sorted(devices, key=lambda item: (item.bus, item.address)):
+    for device in sorted(devices, key=lambda item: (_port(item), item.address)):
         ids = (device.idVendor, device.idProduct)
         location = (device.bus, device.address)
         if ids in BOOTLOADERS:
-            name, problem = BOOTLOADERS[ids], BOOTLOADER_HELP
-            texts = ["", name, ""]
+            texts, problem = ["", BOOTLOADERS[ids], ""], IN_BOOTLOADER
         elif id(device) in known or ids in MODELS or ids == usb_id:
             if active and active.location == location and active.usb_id == ids:
                 texts = [active.maker, active.product, active.serial]
-                problem = "in use by this session"
+                problem = IN_USE
             else:
-                texts, problem = _texts(device)
+                texts, problem = _inspect(device)
         else:
             continue
         maker, product, serial = texts
-        product = product or MODELS.get(ids, f"USB device {ids[0]:04x}:{ids[1]:04x}")
         results.append(
-            Found(len(results), ids, location, product, maker, serial, problem, device)
+            Found(
+                index=len(results),
+                usb_id=ids,
+                location=location,
+                port=_port(device),
+                product=product or MODELS.get(ids, f"USB device {_notation(ids)}"),
+                maker=maker,
+                serial=serial,
+                problem=problem,
+                device=device,
+            )
         )
     return results
 
@@ -219,10 +296,14 @@ def choose(target: str, dongles: Iterable[Found]) -> Found:
     ):
         if len(match) == 1:
             if match[0].problem:
-                raise CommandError(f"{match[0].label} is {match[0].problem}")
+                raise CommandError(f"Cannot start {match[0].label}: {match[0].problem}")
             return match[0]
         if match:
-            raise CommandError(f"Several dongles have serial number {target}")
+            indexes = " or ".join(str(item.index) for item in match)
+            raise CommandError(
+                f"Several dongles have serial number {target}. Choose one by its "
+                f"index: {indexes}"
+            )
     if not dongles:
         raise CommandError(
             "No RfCat dongle is connected. Plug one in, or practice with dongle "
@@ -244,12 +325,13 @@ async def complete_dongles(context) -> list[CompletionItem]:
         return [simulated, CompletionItem("", str(error), "<no USB access>")]
     items = [CompletionItem(item.target, item.details) for item in dongles]
     if len(dongles) > 1:
+        serials = Counter(item.serial.lower() for item in dongles)
         items += [
             CompletionItem(
                 item.serial, f"{item.product} by serial number; survives replugging"
             )
             for item in dongles
-            if item.serial and not item.problem
+            if item.serial and serials[item.serial.lower()] == 1 and not item.problem
         ]
     items.append(simulated)
     if not dongles:
@@ -272,11 +354,11 @@ def describe_dongles(dongles: list[Found]) -> str:
             item.maker,
             item.serial,
             item.usb_name,
-            f"{item.location[0]}:{item.location[1]}",
+            item.place,
             item.problem or "ready",
         ]
         for item in dongles
     ]
-    headers = ["Device", "Product", "Manufacturer", "Serial", "USB ID", "Bus", "State"]
+    headers = ["Device", "Product", "Manufacturer", "Serial", "USB ID", "Port", "State"]
     table = tabulate(rows, headers=headers, disable_numparse=True)
     return f"Connected dongles\n\n{table}\n\nStart one with dongle start DEVICE."

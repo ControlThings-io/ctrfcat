@@ -184,7 +184,7 @@ class HopTests(AppTestCase):
         self.assertEqual(str(ChannelList("1,2,3,7,8")), "1-3,7,8")
         self.assertEqual(ChannelList((1, 2, 3, 1, 2)).cycle, (1, 2, 3))
         self.assertEqual(ChannelList((4,) * 5).cycle, (4,))
-        for text in ("", "a", "256", "-1", "1,,2", "0-255"):
+        for text in ("", "a", "256", "-1", "1,,2", "0-255", "0-99999999999"):
             with self.subTest(text=text), self.assertRaises(CommandValidationError):
                 ChannelList(text)
 

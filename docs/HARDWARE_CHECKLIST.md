@@ -84,6 +84,9 @@ Both need two dongles with the same settings.
 - [ ] Windows works with the WinUSB driver, which Zadig installs.
 - [ ] Any other dongle you have, such as a CC1111EMK, SRF-Stick, or a CC2511 for
   2.4 GHz, passes the first two parts.
+- [ ] With two dongles that show the same serial number, `dongle start 1`,
+  `dongle reset`, and `dongle start 1` after `dongle stop` stay with the same one.
+  `dongle discover` shows it in use on the same port each time (F22).
 - [ ] `dongle bootloader`, only when you want to flash firmware: `dongle discover`
   then lists the dongle as in bootloader mode.
 

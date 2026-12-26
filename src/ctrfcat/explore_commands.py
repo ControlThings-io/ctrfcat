@@ -26,10 +26,18 @@ from ctrfcat.units import (
 
 LOWBALL = LowballLevel.argument("How little a signal must fulfill", ("--lowball",))
 DWELLS = (
+    ("0", "Measure each level once, without waiting for packets"),
     ("0.1", "Quick pass over transmitters that never pause"),
     ("2", "RfCat's default"),
     ("10", "For devices that transmit every few seconds"),
 )
+
+
+class Steps(Integer):
+    """The number of frequencies in one pass of a scan."""
+
+    label = "count"
+    minimum, maximum = 1, 10_000
 
 
 class Channels(Integer):
@@ -156,7 +164,7 @@ class ExploreCommands(RadioApp):
         self,
         basefreq: Frequency = Frequency(902e6),
         inc: Hertz = Hertz(250e3),
-        count: Count = Count(104),
+        count: Steps = Steps(104),
         delaysec: Seconds = Seconds(2),
         drate: Baud = Baud(38400),
         lowball: LowballLevel = LowballLevel("1"),

@@ -1,69 +1,49 @@
-"""USB discovery, dongle selection, and the connection's lifecycle."""
+"""USB discovery, dongle selection, and the connection's lifecycle.
+
+Everything that involves hardware runs through the real pyusb on a simulated bus.
+"""
 
 import asyncio
 import errno
 import sys
 import threading
 import unittest
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import rflib
+import usb.core
 from ctui import CommandError, CommandValidationError
-from usb.core import NoBackendError, USBError
+from support import AppTestCase
+from usb.core import NoBackendError
+from usb_bus import UsbBus, UsbDongle
 
 from ctrfcat import discovery
 from ctrfcat.connection import Connection
 from ctrfcat.discovery import SIMULATOR, UsbId, choose, find_dongles, recognized
-from ctrfcat.dongle import DongleLost
+from ctrfcat.dongle import Dongle, DongleLost
 
 
-def usb_device(vendor, product, address=1, bus=1):
-    """Return the attributes of a pyusb device that discovery reads."""
-    return SimpleNamespace(
-        idVendor=vendor,
-        idProduct=product,
-        bus=bus,
-        address=address,
-        iManufacturer=1,
-        iProduct=2,
-        iSerialNumber=3,
-    )
-
-
-STRINGS = {1: "Great Scott Gadgets", 2: "YARD Stick One", 3: "009a"}
-
-
-class UsbCase(unittest.IsolatedAsyncioTestCase):
-    """Replace the USB bus and its string descriptors."""
-
-    def attach(self, *devices, error=None):
-        """Pretend that exactly these devices are connected."""
-
-        def text(_device, index):
-            """Return a string descriptor or fail like a missing permission."""
-            if error:
-                raise error
-            return STRINGS[index]
-
-        for target, value in (
-            ("usb.core.find", lambda find_all: iter(devices)),
-            ("usb.util.get_string", text),
-            ("usb.util.dispose_resources", lambda _device: None),
-        ):
-            patcher = patch(target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-
-class DiscoveryTests(UsbCase):
+class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
     """Dongles are found, described, and selected."""
+
+    def attach(self, *dongles: UsbDongle) -> UsbBus:
+        """Connect exactly these devices to the computer."""
+        bus = UsbBus(*dongles)
+        self.enterContext(bus.attached())
+        return bus
 
     def test_the_installed_rflib_decides_what_is_a_dongle(self):
         """All of rflib's USB IDs are recognized and a bootloader is harmless."""
-        devices = [usb_device(*ids) for ids in discovery.MODELS]
-        devices += [usb_device(*ids) for ids in discovery.BOOTLOADERS]
-        devices.append(usb_device(0x1234, 0x5678))
+        devices = [
+            SimpleNamespace(idVendor=vendor, idProduct=product)
+            for vendor, product in (
+                *discovery.MODELS,
+                *discovery.BOOTLOADERS,
+                (0x1234, 0x5678),
+            )
+        ]
         found = recognized(devices)
         self.assertEqual(
             {(item.idVendor, item.idProduct) for item in found}, set(discovery.MODELS)
@@ -72,61 +52,100 @@ class DiscoveryTests(UsbCase):
 
     def test_a_future_dongle_known_to_rflib_appears(self):
         """Support for new hardware arrives with a newer rflib."""
-        future = usb_device(0x1D50, 0x9999)
 
         def newer():
             """Stand in for the search function of a later release."""
             found = []
-            for bus in usb.busses():  # noqa: F821  pylint: disable=E0602
+            for bus in usb.busses():  # pylint: disable=no-member
                 found += [item for item in bus.devices if item.idProduct == 0x9999]
             return found
 
-        self.attach(future)
+        self.attach(UsbDongle(0x1D50, 0x9999), UsbDongle(0x1234, 0x5678))
         with patch.object(discovery.chipcon_usb, "getRfCatDevices", newer):
-            self.assertEqual(find_dongles()[0].serial, "009a")
+            self.assertEqual([item.serial for item in find_dongles()], ["009a"])
         self.assertEqual(find_dongles(), [])
         self.assertEqual(len(find_dongles((0x1D50, 0x9999))), 1)
 
+    def test_known_dongles_do_not_depend_on_rflib(self):
+        """A search function that works in another way does not break discovery."""
+
+        def different():
+            """Stand in for one that searches with another part of pyusb."""
+            return list(usb.core.find(find_all=True))
+
+        self.attach(UsbDongle())
+        for function in (different, None):
+            with patch.object(discovery.chipcon_usb, "getRfCatDevices", function):
+                self.assertEqual(len(find_dongles()), 1)
+
     def test_order_and_description(self):
-        """Dongles are numbered by position, with their USB identity."""
-        self.attach(usb_device(0x1D50, 0x605B, 7), usb_device(0x1D50, 0x6048, 2))
+        """Dongles are numbered by port, whatever order they were plugged in."""
+        self.attach(UsbDongle(port=2), UsbDongle(product=0x6048, port=1))
         found = find_dongles()
-        self.assertEqual([item.location for item in found], [(1, 2), (1, 7)])
+        self.assertEqual([item.location for item in found], [(1, 2), (1, 1)])
         self.assertEqual(
             found[1].details,
-            "YARD Stick One — Great Scott Gadgets — serial 009a — USB 1:7",
+            "YARD Stick One — Great Scott Gadgets — serial 009a — USB port 1-2",
         )
-        self.assertIn("009a", discovery.describe_dongles(found))
+        self.assertRegex(discovery.describe_dongles(found), r"009a +1d50:605b +1-2 ")
 
-    def test_missing_permission(self):
-        """Without access the model is still named and the fix is stated."""
-        self.attach(
-            usb_device(0x1D50, 0x605B),
-            error=USBError("Access denied", errno=errno.EACCES),
-        )
+    def test_places(self):
+        """Ports behind hubs have several numbers, and some systems tell none."""
+        for port, text in (((1, 2), "1-2"), ((3, 4, 1), "3-4.1"), ((1,), "1:7")):
+            with self.subTest(port=port):
+                found = discovery.Found(0, location=(port[0], 7), port=port)
+                self.assertEqual(found.place, text)
+
+    def test_descriptions_are_safe_to_print(self):
+        """Control characters in a device's texts do not reach the terminal."""
+        self.attach(UsbDongle(strings={2: "Yard\x1b[2J stick\r\n", 3: "\x0742"}))
+        found = find_dongles()[0]
+        self.assertEqual((found.product, found.serial), ("Yard[2J stick", "42"))
+
+    def test_a_dongle_that_cannot_be_opened(self):
+        """The model is still named, with the reason and what to do about it."""
+        for code, problem in (
+            (errno.EACCES, discovery.NO_ACCESS),
+            (errno.ENOSYS, discovery.NO_DRIVER),
+        ):
+            with self.subTest(problem=problem):
+                dongle = UsbDongle()
+                dongle.refusal = code
+                self.attach(dongle)
+                found = find_dongles()
+                self.assertEqual(found[0].label, "YARD Stick One")
+                self.assertEqual(found[0].problem, problem)
+                with self.assertRaises(CommandError) as caught:
+                    choose("0", found)
+                self.assertEqual(
+                    str(caught.exception), f"Cannot start YARD Stick One: {problem}"
+                )
+
+    def test_a_dongle_that_does_not_answer(self):
+        """It is not mistaken for one without permission, and can be started."""
+        dongle = UsbDongle()
+        dongle.mute = True
+        self.attach(dongle)
         found = find_dongles()
-        self.assertEqual(found[0].product, "YARD Stick One")
-        self.assertIn("permission", found[0].problem)
-        with self.assertRaises(CommandError) as caught:
-            choose("0", found)
-        self.assertIn("README", str(caught.exception))
+        self.assertEqual((found[0].label, found[0].problem), ("YARD Stick One", ""))
+        self.assertIs(choose("0", found), found[0])
+        self.assertEqual(dongle.handles, 0)
 
     def test_bootloader_is_explained(self):
         """A dongle waiting for firmware is listed but cannot be started."""
-        self.attach(usb_device(0x1D50, 0x605C))
+        self.attach(UsbDongle(product=0x605C))
         with self.assertRaises(CommandError) as caught:
             choose("0", find_dongles())
         self.assertIn("bootloader mode", str(caught.exception))
 
     def test_the_active_dongle_is_not_opened_again(self):
         """Its description is reused while it is in use."""
-        self.attach(usb_device(0x1D50, 0x605B))
+        dongle = UsbDongle()
+        self.attach(dongle)
         active = find_dongles()[0]
-        with patch("usb.util.get_string", side_effect=AssertionError):
-            again = find_dongles(active=active)[0]
-        self.assertEqual(
-            (again.serial, again.problem), ("009a", "in use by this session")
-        )
+        dongle.refusal = errno.EACCES
+        again = find_dongles(active=active)[0]
+        self.assertEqual((again.serial, again.problem), ("009a", discovery.IN_USE))
 
     def test_missing_libusb(self):
         """The error names the package to install."""
@@ -142,33 +161,32 @@ class DiscoveryTests(UsbCase):
 
     def test_packaged_libusb(self):
         """libusb-package helps out where the system has no libusb."""
-        backend, device = object(), usb_device(0x1D50, 0x605B)
+        bus, search = UsbBus(UsbDongle()), usb.core.find
 
         def find(find_all, backend=None):
-            """Return the device only when a backend is given."""
-            self.assertTrue(find_all)
+            """Search only when a backend is given."""
             if backend is None:
                 raise NoBackendError("No backend")
-            return iter([device])
+            return search(find_all=find_all, backend=backend)
 
-        self.attach(device)
         with (
-            patch("usb.core.find", side_effect=find) as called,
-            patch.object(discovery, "get_libusb1_backend", lambda: backend),
+            patch("usb.core.find", side_effect=find),
+            patch.object(discovery, "get_libusb1_backend", lambda: bus),
         ):
             self.assertEqual(find_dongles()[0].product, "YARD Stick One")
-        self.assertIs(called.call_args.kwargs["backend"], backend)
 
     def test_choose(self):
         """An index wins over a serial number, and mistakes list the options."""
-        self.attach(usb_device(0x1D50, 0x605B, 1))
+        self.attach(UsbDongle(), UsbDongle(), UsbDongle(strings={3: "0042"}))
         found = find_dongles()
         self.assertIs(choose("sim", []), SIMULATOR)
         self.assertIs(choose("0", found), found[0])
-        self.assertIs(choose("009A", found), found[0])
+        self.assertIs(choose("009A", found[1:]), found[1])
+        self.assertIs(choose("0042", found), found[2])
         for target, dongles, expected in (
             ("0", [], "No RfCat dongle is connected"),
-            ("3", found, "Connected: 0 (YARD Stick One 009a)"),
+            ("3", found[:1], "Connected: 0 (YARD Stick One 009a)"),
+            ("009a", found, "Choose one by its index: 0 or 1"),
         ):
             with self.assertRaises(CommandError) as caught:
                 choose(target, dongles)
@@ -183,25 +201,165 @@ class DiscoveryTests(UsbCase):
                 UsbId(text)
 
     async def test_completion(self):
-        """Every suggestion says which device it is, and sim is always there."""
-        context = SimpleNamespace(arguments={}, app=None)
-        self.attach(usb_device(0x1D50, 0x605B, 1), usb_device(0x1D50, 0x605B, 2))
-        items = await discovery.complete_dongles(context)
+        """Every suggestion selects one dongle, and says which it is."""
+
+        async def suggested(*serials: str) -> list[str]:
+            """Return the suggestions with dongles that have these serial numbers."""
+            self.attach(*(UsbDongle(strings={3: serial}) for serial in serials))
+            context = SimpleNamespace(arguments={}, app=None)
+            items = await discovery.complete_dongles(context)
+            self.assertTrue(all(item.help for item in items))
+            return [item.value for item in items]
+
+        self.assertEqual(await suggested("0042"), ["0", "sim"])
         self.assertEqual(
-            [item.value for item in items], ["0", "1", "009a", "009a", "sim"]
+            await suggested("0042", "0043"), ["0", "1", "0042", "0043", "sim"]
         )
-        self.assertTrue(all(item.help for item in items))
-        self.attach()
-        items = await discovery.complete_dongles(context)
+        # The same firmware release gives every dongle the same serial number.
+        self.assertEqual(await suggested("009a", "009a"), ["0", "1", "sim"])
         # Tab takes the first suggestion, so the hint that inserts nothing is last.
-        self.assertEqual([item.value for item in items], ["sim", ""])
+        self.assertEqual(await suggested(), ["sim", ""])
         with (
             patch("usb.core.find", side_effect=NoBackendError("No backend")),
             patch.object(discovery, "get_libusb1_backend", None),
         ):
-            items = await discovery.complete_dongles(context)
+            items = await discovery.complete_dongles(
+                SimpleNamespace(arguments={}, app=None)
+            )
         self.assertEqual([item.value for item in items], ["sim", ""])
         self.assertIn("libusb", items[1].help)
+
+
+class UsbTests(AppTestCase):
+    """Commands reach the firmware through pyusb, and leave nothing behind."""
+
+    async def asyncSetUp(self):
+        """Plug in two dongles that only their port tells apart."""
+        await super().asyncSetUp()
+        self.first, self.second = UsbDongle(port=1), UsbDongle(port=2)
+        self.bus = UsbBus(self.first, self.second)
+        self.enterContext(self.bus.attached())
+
+    async def test_every_kind_of_transfer(self):
+        """Commands, control requests, and received packets arrive unchanged."""
+        text = await self.run_command("dongle start 1")
+        self.assertTrue(text.startswith("Dongle STARTED: YARD Stick One 009a\n"))
+        self.assertEqual((self.first.handles, self.second.handles), (0, 1))
+        self.assertIn(discovery.IN_USE, await self.run_command("dongle discover"))
+        for text, expected in (
+            ("radio set freq 433.92M", "433.920044 MHz"),
+            ("dongle ping --count 2", "2 of 2 pings"),
+            ("dongle ping --count 2 --ep0", "2 of 2 pings"),
+            ("dongle codes", "Last error:  0x00  none"),
+            ("dongle address", "USB address: 5"),
+            ("memory peek 0xdf00 --bytecount 2 --ep0", "0c 4e"),
+            ("memory poke 0xdf02 40 --ep0", ""),
+            ("register get PKTLEN", "0x40"),
+            ("radio xmit text:HALLO", "|HALLO|"),
+            ("packet set flen 500", "500"),
+        ):
+            with self.subTest(command=text):
+                self.assertIn(expected, await self.run_command(text))
+        self.second.firmware.inject(bytes(range(250)) * 2)
+        self.assertIn("500 bytes", await self.run_command("radio recv"))
+        await self.run_command("dongle stop")
+        self.assertEqual((self.second.handles, self.second.claimed), (0, False))
+
+    async def test_reset_returns_to_the_same_dongle(self):
+        """It has a new address then, and the other one looks just the same."""
+        with patch("ctrfcat.connection.RESTART_DELAY", 0.3):
+            await self.run_all("dongle start 1", "radio set freq 433.92M")
+            await self.run_command("dongle reset")
+        found = self.app.connection.found
+        self.assertEqual((found.location, found.port), ((1, 3), (1, 2)))
+        self.assertEqual((self.first.handles, self.second.handles), (0, 1))
+        self.assertIn("902.000 MHz", self.app.describe_state())
+        self.assertNotIn("LOST", self.shown)
+
+    async def test_an_index_means_the_same_dongle_after_a_reset(self):
+        """The first one gets the highest address, but it stays the first."""
+        with patch("ctrfcat.connection.RESTART_DELAY", 0.3):
+            await self.run_all("dongle start 0", "dongle reset", "dongle stop")
+        self.assertGreater(self.first.address, self.second.address)
+        await self.run_command("dongle start 0")
+        self.assertEqual((self.first.handles, self.second.handles), (1, 0))
+
+    async def test_reset_reports_a_dongle_that_stays_away(self):
+        """The user learns why nothing is connected any more."""
+        await self.run_command("dongle start 1")
+        self.bus.dongles.remove(self.second)
+        with (
+            patch("ctrfcat.connection.RESTART_DELAY", 0),
+            patch("ctrfcat.connection.RESTART_TIMEOUT", 0.1),
+        ):
+            await self.assert_refused("dongle reset", "did not come back")
+        self.assertIn("No dongle", self.app.describe_state())
+        self.assertEqual((self.first.handles, self.second.handles), (0, 0))
+
+    async def test_unplugging(self):
+        """The loss is noticed at once, and the dongle can be started again."""
+        await self.run_all("dongle start 1", "radio listen")
+        self.bus.unplug(self.second)
+        await self.until("Dongle LOST: .*No such device")
+        self.assertEqual((self.second.handles, self.second.claimed), (0, False))
+        await self.assert_refused("dongle start 1", r"Connected: 0 \(YARD Stick One")
+        self.bus.plug(UsbDongle(port=2))
+        await self.run_command("dongle start 1")
+
+    async def test_another_program_uses_the_dongle(self):
+        """The message says so, and the dongle is closed again."""
+        self.first.taken = True
+        await self.assert_refused("dongle start", "busy.*Close other programs")
+        self.assertEqual(self.first.handles, 0)
+        self.first.taken = False
+        await self.run_command("dongle start")
+
+    async def test_stopping_while_it_starts(self):
+        """A dongle that is not wanted any more is closed again."""
+        for end, error in (("stop", DongleLost), ("cancel", asyncio.CancelledError)):
+            answer = threading.Event()
+            slow = patch.object(
+                Dongle, "answers", lambda _, ready=answer: ready.wait(5)
+            )
+            with self.subTest(end=end), slow:
+                starting = asyncio.create_task(self.run_command("dongle start"))
+                while not self.first.claimed:
+                    await asyncio.sleep(0.001)
+                stopping = asyncio.create_task(self.app.release())
+                if end == "cancel":
+                    starting.cancel()
+                await asyncio.sleep(0.02)
+                answer.set()
+                await stopping
+                with self.assertRaises(error):
+                    await starting
+                self.assertEqual((self.first.handles, self.first.claimed), (0, False))
+        self.assertNotIn("LOST", self.shown)
+
+    async def test_stopping_before_the_firmware_is_known(self):
+        """A dongle that is already open does not have to answer first."""
+        silent = patch.object(Dongle, "getBuildInfo", lambda self: self.recv(1, 1, 5e3))
+        with silent:
+            starting = asyncio.create_task(self.run_command("dongle start"))
+            while not self.first.claimed:
+                await asyncio.sleep(0.001)
+            await asyncio.sleep(0.05)
+            await asyncio.wait_for(self.app.release(), 1)
+            with self.assertRaisesRegex(DongleLost, "is being stopped"):
+                await starting
+        self.assertEqual((self.first.handles, self.first.claimed), (0, False))
+        await self.run_command("dongle start")
+
+    async def test_starting_twice(self):
+        """The second start neither disturbs the first nor searches again."""
+        starting = asyncio.create_task(self.run_command("dongle start 0"))
+        await asyncio.sleep(0)
+        with self.assertRaisesRegex(CommandError, "already start"):
+            await self.app.dispatch("dongle start 1")
+        self.assertIn("STARTED", await starting)
+        self.first.refusal = errno.EACCES
+        await self.assert_refused("dongle start 0", "already started; use dongle stop")
+        self.assertIn("CC1111", await self.run_command("dongle status"))
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):

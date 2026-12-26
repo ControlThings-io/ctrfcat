@@ -6,6 +6,7 @@ Every packet goes into a capture of the project, also when it is not worth showi
 import re
 import textwrap
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import rflib
@@ -28,14 +29,12 @@ from ctrfcat.formatting import (
     decoded,
     plural,
 )
-from ctrfcat.jobs import Job
+from ctrfcat.jobs import POLL, Job
 from ctrfcat.options import SYNC_WORDS, LowballLevel, View
 from ctrfcat.recording import Session
 from ctrfcat.settings import RadioSettings, check_range, rssi_dbm
 from ctrfcat.units import format_dbm, format_megahertz, format_seconds
 
-# Seconds until a waiting job notices that it should end.
-POLL = 0.2
 # Seconds between level measurements while a scan waits on a frequency.
 LEVEL_INTERVAL = 0.05
 KNOWN_SYNC_WORDS = {int(word, 16): use for word, use in SYNC_WORDS}
@@ -101,10 +100,26 @@ class ReceiveJob(Job):  # pylint: disable=abstract-method
             lines.append(bullets(notes, self.app.pane.columns))
         self.app.pane.append("\n".join([*lines, self.table.header]))
 
+    async def restore(self) -> None:
+        """Undo what the job changed on the radio."""
+
+    def conclusion(self) -> str:
+        """Return the results to show at the end, if any."""
+        return ""
+
     async def finish(self) -> None:
-        """Close the capture; without packets it disappears."""
-        if self.session:
-            await self.app.recorder.end(self.session)
+        """Restore the radio, close the capture, and show the results.
+
+        A capture without packets disappears.
+        """
+        try:
+            if self.app.connection.connected:
+                await self.restore()
+        finally:
+            if self.session:
+                await self.app.recorder.end(self.session)
+            if text := self.conclusion():
+                self.app.pane.append(text)
 
     async def take(self, packet: Packet) -> bool:
         """Record a packet, and return whether its payload is new."""
@@ -177,10 +192,9 @@ class ListenJob(ReceiveJob):
             limits.append(heard + self.silence - self.elapsed)
         return max(min(limits), 0)
 
-    async def finish(self) -> None:
-        """Close the capture, and be silent again if the radio was before."""
-        await super().finish()
-        if self.was_idle and self.app.connection.connected:
+    async def restore(self) -> None:
+        """Be silent again if the radio was before."""
+        if self.was_idle:
             await self.app.connection.run(Dongle.setModeIDLE)
 
     def sent(self, packet: Packet) -> bool:
@@ -266,36 +280,53 @@ def _places(bits: list[int]) -> str:
     return f"bit{'s' if len(bits) > 1 else ''} {text}{more}"
 
 
-class DiscoverJob(ReceiveJob):
+class LowballJob(ReceiveJob):  # pylint: disable=abstract-method
+    """A job for which the receiver has no filters until it ends."""
+
+    def __init__(self, app, *, level: LowballLevel, **options):
+        """level decides like radio lowball which filters remain."""
+        super().__init__(app, **options)
+        self.level = level
+        self.point: Checkpoint | None = None
+
+    async def enter(self, change: Callable[[Dongle], None]) -> RadioSettings:
+        """Remember all settings, change them, and start without old packets."""
+        run = self.app.connection.run
+        self.point = await run(Dongle.checkpoint)
+
+        def begin(dongle: Dongle) -> RadioSettings:
+            """Do both without another command in between."""
+            change(dongle)
+            return dongle.start_receiving()
+
+        return await run(begin)
+
+    async def restore(self) -> None:
+        """Return to the settings from before."""
+        if self.point:
+            await self.app.connection.run(Dongle.rewind, self.point)
+
+
+class DiscoverJob(LowballJob):
     """Receive without filters, and look for structure in what arrives."""
 
     title = "Discover"
     activity = "discover"
 
-    def __init__(
-        self, app, *, level: LowballLevel, length: int, criteria: Criteria, **options
-    ):
-        """level and length configure the receiver like radio lowball."""
+    def __init__(self, app, *, length: int, criteria: Criteria, **options):
+        """length is the size of the received blocks."""
         super().__init__(app, **options)
-        self.level = level
         self.length = length
         self.criteria = criteria
         self.words: Counter[int] = Counter()
         self.twice: Counter[int] = Counter()
         self.places: Counter[int] = Counter()
-        self.point: Checkpoint | None = None
 
     async def prepare(self) -> None:
-        """Remove the receiver's filters for the duration of the job."""
-        run = self.app.connection.run
-        self.point = await run(Dongle.checkpoint)
-
-        def enter(dongle: Dongle) -> RadioSettings:
-            """Enter lowball and start without old packets."""
-            dongle.lowball(self.level.value, length=self.length)
-            return dongle.start_receiving()
-
-        radio = await run(enter)
+        """Remove the receiver's filters, and say what is looked for."""
+        radio = await self.enter(
+            lambda dongle: dongle.lowball(self.level.value, length=self.length)
+        )
         await self.begin(
             radio,
             f"Receiving on {radio.summary} with lowball level {self.level}",
@@ -352,13 +383,10 @@ class DiscoverJob(ReceiveJob):
             ),
         )
 
-    async def finish(self) -> None:
-        """Restore the radio, and show the result of the search."""
-        await super().finish()
-        if self.point and self.app.connection.connected:
-            await self.app.connection.run(Dongle.rewind, self.point)
+    def conclusion(self) -> str:
+        """Return a table of possible sync words, and offer them in completion."""
         if not self.words:
-            return
+            return ""
         ranking = self.ranking()[:MAX_ROWS]
         self.app.sync_words.clear()
         self.app.sync_words.update({word: self.words[word] for word in ranking})
@@ -375,7 +403,7 @@ class DiscoverJob(ReceiveJob):
             f"Try them with modem set syncword {ranking[0]:04X} and modem set "
             "syncmode 15_of_16."
         )
-        self.app.pane.append("\n".join(rows))
+        return "\n".join(rows)
 
 
 @dataclass
@@ -390,7 +418,7 @@ class Activity:
         self.level = level if self.level is None else max(self.level, level)
 
 
-class ScanJob(ReceiveJob):
+class ScanJob(LowballJob):
     """Listen on one frequency after the other, and report where packets arrive."""
 
     title = "Scan"
@@ -403,7 +431,6 @@ class ScanJob(ReceiveJob):
         freqs: list[float],
         dwell: float,
         drate: float,
-        level: LowballLevel,
         **options,
     ):
         """dwell is the time per frequency in seconds; done counts passes."""
@@ -413,10 +440,8 @@ class ScanJob(ReceiveJob):
         self.freqs = freqs
         self.dwell = dwell
         self.drate = drate
-        self.level = level
         self.freq = freqs[0]
         self.found: dict[float, Activity] = {}
-        self.point: Checkpoint | None = None
 
     @property
     def progress(self) -> str:
@@ -427,19 +452,17 @@ class ScanJob(ReceiveJob):
         )
 
     async def prepare(self) -> None:
-        """Remove the receiver's filters for the duration of the job."""
-        run = self.app.connection.run
-        self.point = await run(Dongle.checkpoint)
+        """Remove the receiver's filters, and say what is scanned."""
 
-        def enter(dongle: Dongle) -> RadioSettings:
+        def change(dongle: Dongle) -> None:
             """Enter lowball with the data rate that a scan assumes."""
             check_range("freq", self.freqs[-1], dongle.mhz)
+            drate = check_range("drate", self.drate, dongle.mhz)
             dongle.lowball(self.level.value)
-            dongle.setMdmDRate(self.drate, dongle.mhz)
+            dongle.setMdmDRate(drate, dongle.mhz)
             dongle.setFreq(self.freq, dongle.mhz)
-            return dongle.start_receiving()
 
-        radio = await run(enter)
+        radio = await self.enter(change)
         await self.begin(
             radio,
             f"Scanning {format_megahertz(self.freqs[0])} to "
@@ -468,15 +491,18 @@ class ScanJob(ReceiveJob):
         dongle.snapshot()
 
     async def _dwell(self, activity: Activity) -> None:
-        """Receive on one frequency, and measure its highest level."""
+        """Receive on one frequency, and measure its highest level at least once."""
         end = self.elapsed + self.dwell
-        while (left := end - self.elapsed) > 0 and not self.expired():
+        while not self.expired():
             activity.measure(await self.app.connection.run(signal_level))
+            left = max(end - self.elapsed, 0)
             for packet in await self.app.receive(min(LEVEL_INTERVAL, left)):
                 packet.metadata["freq"] = round(self.freq)
                 await self.take(packet)
                 activity.packets += 1
                 self.row(packet)
+            if self.elapsed >= end:
+                return
 
     def report(self) -> str:
         """Return the most active frequencies as a table with bars."""
@@ -498,11 +524,7 @@ class ScanJob(ReceiveJob):
             rows.append(f"and {len(ranking) - MAX_ROWS} quieter frequencies")
         return "\n".join(rows)
 
-    async def finish(self) -> None:
-        """Restore the radio, and show the pass that was interrupted."""
-        await super().finish()
-        if self.point and self.app.connection.connected:
-            await self.app.connection.run(Dongle.rewind, self.point)
+    def conclusion(self) -> str:
+        """Return the report on a pass that was interrupted."""
         measured = any(item.level is not None for item in self.found.values())
-        if measured and self.reason != "count reached":
-            self.app.pane.append(self.report())
+        return self.report() if measured and self.reason != "count reached" else ""

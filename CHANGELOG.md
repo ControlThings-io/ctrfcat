@@ -11,8 +11,8 @@ First version of ctrfcat, ControlThings RFCat.
 - Commands for the functions of RfCat's `d` object: radio, modem, and packet settings,
   receiving, transmitting, lowball, discover, scan, spectrum, frequency hopping, AES,
   registers, and memory. `rfcat` finds the command for a method.
-- Dongle suggestions with manufacturer, model, and serial number, and hints when a
-  dongle can't be used. `--usb-id` starts hardware that RfCat doesn't know yet.
+- Dongle suggestions with manufacturer, model, and USB port, and hints when a dongle
+  can't be used. `--usb-id` starts hardware that RfCat doesn't know yet.
 - Descriptions for every choice in completion, and notes about settings that don't
   work together.
 - Background jobs for listening, capturing, searching, and repeated transmission,

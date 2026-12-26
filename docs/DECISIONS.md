@@ -52,6 +52,10 @@ Python (L04). `--usb-id` accepts a dongle that rflib doesn't know. Ranges, round
 and power levels follow the chip and crystal that the firmware reports. Power values
 for 2.4 GHz come from TI's datasheet, since RfCat's are wrong there (L29).
 
+Dongles are numbered by USB port and recognized by it after a reset. Their USB address
+changes with every restart, and dongles with the same firmware build share a serial
+number (F22), so a serial number is offered only when it is unique.
+
 ## D05 — rflib from PyPI, behind our own USB transport
 
 Chosen.
@@ -81,7 +85,9 @@ with `radio stop`, or with F8. On the command line, the next command waits for i
 
 Discover, scan, and spectrum change the radio for their own purposes, so they run
 alone. One listening and one transmitting job can run together, and settings can change
-meanwhile, because this is how one tunes in to a signal.
+meanwhile, because this is how one tunes in to a signal. Commands that can take long,
+such as `radio recv` with a long timeout, count as jobs too, so F8 ends them. Stopping
+also drops packets that wait for their turn; nothing is sent after `radio stop`.
 
 ## D07 — No command while a packet is on the air
 
@@ -110,7 +116,7 @@ Owner: every argument with a finite list of options is suggested with a short
 description, and every suggestion means something.
 
 Chosen: open values are suggested too: connected dongles, common frequencies and data
-rates, recent payloads, sync words found in captures, saved names. Typing `433.9` shows
+rates, recent payloads, sync words from `radio discover`, saved names. Typing `433.9` shows
 how it is read. ctui completes a unique beginning when a command is submitted;
 `Suggestions` in `suggestions.py` prevents that for open values, so that a short
 payload can't turn into a longer one that starts the same way.

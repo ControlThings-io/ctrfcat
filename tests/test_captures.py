@@ -332,6 +332,14 @@ class CaptureCommandTests(AppTestCase):
             "Imported 6 packets as again",
         )
 
+    async def test_importing_a_file_with_an_unusable_name(self):
+        """The message says how to choose another one."""
+        path = Path(self.directory) / "my capture.txt"
+        path.write_text("0102\n")
+        await self.assert_refused(f"capture import '{path}'", "Use --name to choose")
+        text = await self.run_command(f"capture import '{path}' --name mine")
+        self.assertEqual(text, "Imported 1 packet as mine")
+
     async def test_export_for_other_tools(self):
         """CSV has one row per packet, and hex one line."""
         await self.start("radio set freq 433.92M")
@@ -419,6 +427,14 @@ class CaptureCommandTests(AppTestCase):
         await self.idle()
         self.assertEqual(round(self.handle.sent[-1].freq / 1e6), 434)
         self.assertIn("0x50", await self.run_command("radio get power"))
+        await self.run_command("radio set freq 868.3M")
+        await self.run_command("radio testtx --interval 5 --confirm")
+        for options in ("--tune", "--repeat 65535"):
+            with self.subTest(options=options):
+                await self.assert_refused(
+                    f"capture replay walk {options}", "Transmit is running"
+                )
+        self.assertIn("868.300", await self.run_command("radio get freq"))
 
     async def test_replay_checks_before_it_sends(self):
         """Packets that do not fit the settings are refused at once."""
@@ -476,10 +492,52 @@ class RecorderTests(AppTestCase):
             side_effect=sqlite3.OperationalError("disk full"),
         ):
             self.handle.inject(b"\1")
-            await self.until("Recording failed: disk full")
+            await self.until("Recording failed, 1 packet not saved: disk full")
         self.handle.inject(b"\2")
         await self.until("  02  ")
         self.assertTrue(self.app.jobs.running)
+
+    async def test_packets_that_need_a_capture_at_the_same_time(self):
+        """They end up in one, and none of them is lost."""
+        await self.start()
+        recorder, radio = self.app.recorder, self.app.connection.dongle.settings
+        packets = [Packet(bytes([number]), MOMENT + number) for number in range(5)]
+        await asyncio.gather(*(recorder.add(packet, radio) for packet in packets))
+        self.assertEqual([packet.number for packet in packets], [1, 2, 3, 4, 5])
+        await recorder.close()
+        (capture,) = await recorder.captures()
+        self.assertEqual((capture.name, capture.packets), ("traffic-1", 5))
+
+    async def test_packets_that_arrive_while_a_capture_ends(self):
+        """They are written as well."""
+        await self.start()
+        recorder, radio = self.app.recorder, self.app.connection.dongle.settings
+        recorder.job = session = await recorder.begin("listen", None, radio)
+        await recorder.add(Packet(b"\1", MOMENT), radio)
+        write = recorder._write
+
+        async def interrupted(identifier, packets):
+            """Receive another packet while the first one is being written."""
+            await write(identifier, packets)
+            if session.count == 1:
+                await recorder.add(Packet(b"\2", MOMENT + 1), radio)
+
+        with patch.object(recorder, "_write", interrupted):
+            await recorder.end(session)
+        (capture,) = await recorder.captures()
+        self.assertEqual((capture.packets, recorder.job), (2, None))
+
+    async def test_a_project_that_cannot_be_written(self):
+        """No job starts without a recording, but single packets still work."""
+        await self.start()
+        full = sqlite3.OperationalError("disk full")
+        with patch.object(self.app.backend.records, "start_session", side_effect=full):
+            await self.assert_refused("radio listen", "Cannot record.*: disk full")
+            self.assertEqual(self.app.jobs.running, [])
+            self.assertIn("TX", await self.run_command("radio xmit 01"))
+            self.assertIn("Cannot record in this project: disk full", self.shown)
+        self.assertIn("TX", await self.run_command("radio xmit 02"))
+        self.assertIn("traffic-1", await self.run_command("capture list"))
 
     async def test_project_changes(self):
         """Another project cannot take over a running recording."""

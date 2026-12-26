@@ -80,6 +80,7 @@ class ProfileTests(unittest.TestCase):
             ({"crc": "maybe"}, "no valid"),
             ({"len": {"mode": "fixed"}}, "no valid packet length"),
             ({"len": 5}, "no valid packet length"),
+            ({"pqt": 8}, "no valid preamble quality: 8"),
             ({"registers": "xyz"}, "not valid hex"),
             ({"registers": "0011"}, "must be 50 bytes, not 2"),
             ({"endec": "rot13"}, "encod"),
@@ -122,6 +123,8 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(rows["Frequency"], "868.300000 MHz")
         self.assertEqual(rows["Packet length"], "variable, up to 255 bytes")
         self.assertEqual(rows["CRC"], "on")
+        for value, text in ((192, "0xc0"), (192.0, "0xc0"), (1.5, "1.5"), ("?", "?")):
+            self.assertEqual(profile_rows({"power": value})[0][1], text)
         for value in (None, 5, [], {}, {"mhz": 24}):
             self.assertEqual(profile_summary(value), "no radio settings")
 
@@ -156,6 +159,29 @@ class ConfigCommandTests(AppTestCase):
             "Config replaced: garage",
             await self.run_command("radio config save garage"),
         )
+
+    async def test_a_template_leaves_other_settings_alone(self):
+        """That includes the encoder, which is not a register."""
+        await self.start("packet set endec manchester", "radio set power 0x50")
+        await self.run_command("radio config load ook-433")
+        self.assertIn("endec manchester", self.app.describe_state())
+        self.assertIn("0x50", await self.run_command("radio get power"))
+
+    async def test_complete_settings_end_lowball(self):
+        """There is nothing left to restore after everything was replaced."""
+        await self.start()
+        raw = await self.run_command("radio config raw")
+        for text in (
+            f"radio config raw {raw}",
+            "radio config load fsk-868",
+            "radio preset 900mhz",
+        ):
+            with self.subTest(command=text):
+                await self.run_command("radio lowball")
+                self.assertIn("| lowball", self.app.describe_state())
+                await self.run_command(text)
+                self.assertNotIn("lowball", self.app.describe_state())
+                await self.assert_refused("radio lowball restore", "not active")
 
     async def test_list_and_show(self):
         """Saved settings and templates can be looked at without a dongle."""

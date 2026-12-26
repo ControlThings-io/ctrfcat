@@ -65,7 +65,9 @@ Packaging and release changes also need isolated wheel and sdist smoke tests via
 requires release approval; pushing a version tag triggers publication.
 
 `dongle start sim` works in every interface. `tests/support.py` runs commands without
-one, and `SimulatedDongle.inject` puts a packet on the air.
+one, and `SimulatedDongle.inject` puts a packet on the air. `tests/usb_bus.py` plugs
+dongles into a simulated USB bus below the real pyusb, for everything about finding,
+opening, and losing them.
 
 To test another rflib, put its checkout first on `PYTHONPATH`. Failures in
 `tests/test_rfcat_issues.py` then show which defects it has fixed.

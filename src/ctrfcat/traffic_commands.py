@@ -215,18 +215,18 @@ class TrafficCommands(RadioApp):
             raise CommandError("Packets already appear as they arrive")
         if dongle.mode == rflib.RFST_SIDLE:
             raise CommandError("The radio is idle; use radio set mode rx first")
-        before = dongle.blocksize
-        if blocksize:
-            await self.operate(_set_blocksize, blocksize)
-        try:
-            address = rflib.APP_NIC, rflib.NIC_RECV
-            message = await self.connection.message(*address, timeout / 1000)
-        finally:
-            if blocksize and self.connection.connected:
-                await self.operate(_set_blocksize, before)
+        before, run = dongle.blocksize, self.connection.run
+        with self.jobs.attend("Receive", "receive", duration=timeout / 1000) as job:
+            if blocksize:
+                await run(_set_blocksize, blocksize)
+            try:
+                message = await self.await_message(job, rflib.APP_NIC, rflib.NIC_RECV)
+            finally:
+                if blocksize and self.connection.connected:
+                    await run(_set_blocksize, before)
         if message is None:
             return CommandResult.append(
-                f"No packet within {format_milliseconds(timeout)}"
+                f"No packet within {format_seconds(job.waited)}"
             )
         packet = Packet(*message)
         await self.record(packet)

@@ -306,11 +306,10 @@ def find_gap(payloads: Iterable[bytes]) -> int:
 
 def split_frames(data: bytes, gap: int) -> list[Frame]:
     """Return what stands between runs of gap or more zeros."""
-    pattern = rf"1(?:0{{0,{gap - 1}}}1)*"
-    return [
-        Frame(match.start(), match.group())
-        for match in re.finditer(pattern, to_bits(data))
-    ]
+    bits = to_bits(data)
+    # Expressions only count so far, and a longer gap than the data is no different.
+    pattern = rf"1(?:0{{0,{min(gap - 1, len(bits))}}}1)*"
+    return [Frame(match.start(), match.group()) for match in re.finditer(pattern, bits)]
 
 
 def pulse_width_bits(frame: str) -> str:

@@ -57,6 +57,11 @@ def plural(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
+def printable(text: str) -> str:
+    """Return text from a device without characters that could upset a terminal."""
+    return "".join(character for character in text if character.isprintable()).strip()
+
+
 def aligned(rows: Iterable[tuple[str, str]], indent: str = "") -> str:
     """Return name and value pairs with the values in one column.
 

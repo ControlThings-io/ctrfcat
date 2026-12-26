@@ -136,11 +136,13 @@ class JobTests(AppTestCase):
         self.assertEqual((self.app.jobs.running, job.cleaned), ([], 1))
 
     async def test_sharing_the_radio(self):
-        """An exclusive job runs alone; of other jobs, one of each kind may run."""
+        """An exclusive job runs alone; of other jobs, one of each role may run."""
         await self.start()
 
         class Other(CountingJob):
-            """A different job that shares the radio."""
+            """A job with another role, which shares the radio."""
+
+            role = "transmit"
 
         class Alone(CountingJob):
             """A job that needs the radio for itself."""

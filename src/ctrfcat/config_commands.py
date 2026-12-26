@@ -108,7 +108,8 @@ class ConfigCommands(SettingControls):
         profile = await self.configs.get(name)
         check_profile(profile, self.connection.require().mhz)
         radio = await self.operate(load_profile, profile)
-        self.encoding = Encoding(profile.get("endec", "none"))
+        if "endec" in profile:
+            self.encoding = Encoding(profile["endec"])
         self.pane.refresh()
         text = f"Config loaded: {name}, {radio.summary}"
         return self.with_notes(text, radio.advice())
@@ -207,6 +208,7 @@ class ConfigCommands(SettingControls):
         def work(dongle: Dongle):
             """Write the configuration bytes and read them back."""
             dongle.restore(RadioSettings(data, dongle.mhz))
+            dongle.before_lowball = None
             dongle.flush()
             return dongle.snapshot()
 

@@ -1,13 +1,14 @@
 """Commands for the hardware, and what happens when it disappears."""
 
 import asyncio
+import re
 import time
 import unittest
 from unittest.mock import patch
 
 from support import AppTestCase
 
-from ctrfcat.discovery import SIMULATOR, Found
+from ctrfcat.discovery import SIMULATOR
 from ctrfcat.simulator import SimulatedDongle
 
 
@@ -93,6 +94,22 @@ class DongleCommandTests(AppTestCase):
                 "0 of 2 pings answered correctly",
             )
 
+    async def test_long_commands_can_be_stopped(self):
+        """radio stop ends a series of pings, and waiting for a message."""
+        await self.start()
+        pings = asyncio.create_task(self.run_command("dongle ping --count 1000000"))
+        await asyncio.sleep(0.05)
+        self.assertRegex(self.app.describe_state(), r"Ping: \d+ of 1000000$")
+        self.assertIn("Frequency", await self.run_command("radio get freq"))
+        await self.assert_refused("radio discover", "Ping is running")
+        await self.run_command("radio stop")
+        count, total = re.match(r"(\d+) of (\d+) pings answered", await pings).groups()
+        self.assertEqual(count, total)
+        waiting = asyncio.create_task(self.run_command("dongle recv NIC --wait 5m"))
+        await asyncio.sleep(0.05)
+        await self.run_command("radio stop")
+        self.assertRegex(await waiting, r"^No message within [\d.]+ m?s$")
+
     async def test_reset(self):
         """A restart brings the defaults back, and the session goes on."""
         await self.start("radio set freq 433.92M", "radio listen")
@@ -107,53 +124,6 @@ class DongleCommandTests(AppTestCase):
         self.assertIn("CC1111", await self.run_command("dongle status"))
         await self.run_command("dongle reset --ep0")
         self.assertNotIn("LOST", self.shown)
-
-    async def test_reset_waits_for_the_same_dongle(self):
-        """The firmware leaves the bus for a moment, and may return elsewhere."""
-        device = object()
-        first = Found(0, (0x1D50, 0x605B), (1, 5), "YARD Stick One", "GSG", "0042")
-        other = Found(0, (0x1D50, 0x605B), (1, 2), "YARD Stick One", "GSG", "0007")
-        again = Found(1, (0x1D50, 0x605B), (1, 6), "YARD Stick One", "GSG", "0042")
-        busy = Found(1, (0x1D50, 0x605B), (1, 6), "", "", "0042", "not ready")
-        first, other, again, busy = (
-            Found(**{**vars(item), "device": device})
-            for item in (first, other, again, busy)
-        )
-        searches = [[first], [other], [other, busy], [other, again]]
-        opened = []
-
-        def open_dongle(found):
-            """Remember which dongle was opened, and simulate it."""
-            opened.append(found)
-            return SimulatedDongle([])
-
-        with (
-            patch.object(Found, "open", open_dongle),
-            patch("ctrfcat.dongle_commands.find_dongles", return_value=[first]),
-            patch(
-                "ctrfcat.connection.find_dongles", side_effect=lambda _: searches.pop(0)
-            ),
-            patch("ctrfcat.connection.RESTART_DELAY", 0),
-        ):
-            searches.pop(0)
-            await self.run_command("dongle start 0")
-            await self.run_command("dongle reset")
-        self.assertEqual(opened, [first, again])
-        self.assertEqual(self.app.connection.found, again)
-
-    async def test_reset_reports_a_dongle_that_stays_away(self):
-        """The user learns why nothing is connected any more."""
-        found = Found(0, (0x1D50, 0x605B), (1, 5), "YARD Stick One", device=object())
-        with (
-            patch.object(Found, "open", lambda _: SimulatedDongle([])),
-            patch("ctrfcat.dongle_commands.find_dongles", return_value=[found]),
-            patch("ctrfcat.connection.find_dongles", return_value=[]),
-            patch("ctrfcat.connection.RESTART_DELAY", 0),
-            patch("ctrfcat.connection.RESTART_TIMEOUT", 0.1),
-        ):
-            await self.run_command("dongle start")
-            await self.assert_refused("dongle reset", "did not come back")
-        self.assertIn("No dongle", self.app.describe_state())
 
     async def test_bootloader(self):
         """The switch needs agreement, and the dongle is gone afterwards."""

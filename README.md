@@ -156,10 +156,12 @@ dongle stop
 dongle start
 ```
 
-`dongle start` takes the first dongle. With several, name one by index or serial
-number; completion lists what is plugged in, with manufacturer and model. It also
-says when a dongle can't be used, such as without USB permission or in bootloader
-mode.
+`dongle start` takes the first dongle. With several, name one by its index; completion
+lists what is plugged in, with manufacturer, model, and USB port. It also says when a
+dongle can't be used, such as without USB permission or in bootloader mode. Indexes
+follow the USB ports, so `dongle start 1` means the same dongle until you plug it in
+elsewhere. A serial number works too if it is unique, but dongles with the same
+firmware build usually share one.
 
 ctrfcat works with every dongle that the installed RfCat release knows, so new
 hardware arrives with a new RfCat. For a dongle that RfCat doesn't know, give its USB
@@ -240,9 +242,9 @@ name of the recording. Both take these options:
 They run in the background. You can change settings, transmit, or look at captures
 meanwhile, and what arrives is still shown and recorded. `radio stop` or F8 ends them.
 
-`radio recv` waits for a single packet, `radio dump` shows packets until the channel is
-quiet, and `radio adjust fsoffset` corrects the frequency by the error that the
-radio measured on the last packet.
+`radio recv` waits for a single packet until its `--timeout` or F8. `radio dump` shows
+packets until the channel is quiet. `radio adjust fsoffset` corrects the frequency by
+the error that the radio measured on the last packet.
 
 ## Unknown signals
 
@@ -290,7 +292,7 @@ binary digits. Completion offers recently received and sent packets.
 Transmitting starts at once, without a question. Only what would never end asks
 first: `radio xmit --repeat 65535`, `radio testtx` without `--count`, and the
 continuous carrier of `radio set mode tx`. In scripts, add `--confirm`. `radio stop`
-or F8 ends any transmission.
+or F8 ends any transmission, and drops what was still waiting to be sent.
 
 Which frequencies, power levels, and duty cycles are allowed depends on where you are.
 Use an attenuator or a shielded box when in doubt.
