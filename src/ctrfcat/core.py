@@ -29,7 +29,7 @@ from ctui import (
 )
 
 from ctrfcat.connection import Connection
-from ctrfcat.dongle import Dongle
+from ctrfcat.dongle import Dongle, TransmissionStopped
 from ctrfcat.formatting import Packet, aligned, bullets, clock, decoded, plural
 from ctrfcat.jobs import POLL, Job, JobRunner
 from ctrfcat.options import Encoding, RadioMode
@@ -207,7 +207,7 @@ class RadioApp(CtuiApp):
         stops = self.jobs.stops
         async with self._air:
             if self.jobs.stops != stops:
-                raise CommandError("Stopped before the transmission began")
+                raise TransmissionStopped("Transmission stopped before it began")
             dongle = self.connection.require()
             dongle.stop_sending.clear()
             packet = Packet(frame, time.time(), "tx", metadata)

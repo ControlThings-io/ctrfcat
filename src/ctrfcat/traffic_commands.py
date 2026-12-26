@@ -1,12 +1,10 @@
 """Commands that send and receive packets with the current radio settings."""
 
-import asyncio
-
 import rflib
 from ctui import Argument, CommandError, CommandResult, command
 
 from ctrfcat.core import RadioApp, complete_payloads
-from ctrfcat.dongle import Dongle
+from ctrfcat.dongle import Dongle, TransmissionStopped
 from ctrfcat.formatting import LEVEL_AFTER, Packet, encoded, packet_line, plural
 from ctrfcat.options import View
 from ctrfcat.payloads import Payload
@@ -135,7 +133,11 @@ class TrafficCommands(RadioApp):
         if plans.count is None and not await self.approve(ENDLESS_WARNING, confirm):
             return CommandResult.rejected()
         if plans.count == 1:
-            packet, shown = await self.transmit(plans.first)
+            try:
+                packet, shown = await self.transmit(plans.first)
+            except TransmissionStopped as error:
+                # The user asked for it, so it is not worth an error dialog.
+                return CommandResult.append(str(error))
             airtime = radio.airtime(len(packet.payload))
             lines = [] if shown else [packet_line(packet, self.encoding, airtime)]
             lines += [f"  {plans.note}"] if plans.note else []
@@ -317,11 +319,9 @@ class TrafficCommands(RadioApp):
     async def radio_stop(self):
         """End a running job, a transmission in progress, or a continuous carrier."""
         sending = self.sending
-        if await self.jobs.stop():
+        if await self.jobs.stop() or sending:
+            # Whatever ends reports that itself.
             return CommandResult.success()
-        if sending:
-            await asyncio.to_thread(self.connection.require().abort)
-            return CommandResult.append("Transmission stopped")
         if self.connection.connected and await self.operate(Dongle.end_carrier):
             self.pane.refresh()
             return CommandResult.append("Carrier stopped; the radio receives again")

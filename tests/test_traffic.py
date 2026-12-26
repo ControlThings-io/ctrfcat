@@ -2,10 +2,12 @@
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from ctui import CommandError
 from support import AppTestCase, busy
 
+from ctrfcat.dongle import Dongle
 from ctrfcat.simulator import Sensor
 
 FAST = ("modem set modulation gfsk", "modem set drate 100k", "packet set flen 16")
@@ -126,10 +128,33 @@ class TransmitTests(AppTestCase):
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.1)
         self.assertIn("transmitting", self.app.describe_state())
-        self.assertEqual(await self.run_command("radio stop"), "Transmission stopped")
-        with self.assertRaisesRegex(Exception, "Stopped before"):
-            await asyncio.wait_for(sending, 2)
+        self.assertEqual(await self.run_command("radio stop"), "")
+        self.assertEqual(
+            await asyncio.wait_for(sending, 2),
+            "Transmission stopped before it was complete",
+        )
+        self.assertEqual(self.handle.sent, [])
         self.assertIn("Frequency", await self.run_command("radio get freq"))
+
+    async def test_a_reset_does_not_wait_for_a_long_transmission(self):
+        """It ends the packet first, as every way to let go of the dongle does."""
+        await self.start("modem set drate 1200", "packet set flen")
+        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 255}"))
+        await asyncio.sleep(0.1)
+        text = await asyncio.wait_for(self.run_command("dongle reset"), 1)
+        self.assertIn("RESET", text)
+        self.assertIn("stopped before it was complete", await sending)
+
+    async def test_a_packet_that_cannot_be_interrupted(self):
+        """The user learns why it takes longer, and the packet ends by itself."""
+        await self.start("modem set drate 1200", "packet set flen")
+        sending = asyncio.create_task(self.run_command(f"radio xmit {'55' * 60}"))
+        await asyncio.sleep(0.1)
+        with patch.object(Dongle, "ep0Poke", side_effect=CommandError("no answer")):
+            await self.run_command("radio stop")
+        self.assertIn("The packet cannot be interrupted: no answer", self.shown)
+        self.assertIn("Transmission stopped", await sending)
+        self.assertEqual(len(self.handle.sent), 1)
 
     async def test_stopping_drops_what_waits(self):
         """A packet that waits for another one to end is not sent after a stop."""
@@ -141,10 +166,8 @@ class TransmitTests(AppTestCase):
         await self.run_command("radio xmit 03 --repeat 2 --gap 5")
         await asyncio.sleep(0.05)
         self.assertEqual(await self.run_command("radio stop"), "")
-        with self.assertRaisesRegex(CommandError, "before the transmission was compl"):
-            await sending
-        with self.assertRaisesRegex(CommandError, "before the transmission began"):
-            await waiting
+        self.assertIn("stopped before it was complete", await sending)
+        self.assertIn("stopped before it began", await waiting)
         await self.until(r"Transmit ended: stopped \(0 packets")
         self.assertEqual(self.handle.sent, [])
         await self.run_command("radio xmit 04")

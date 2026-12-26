@@ -7,7 +7,7 @@ command line the next command waits for it.
 
 import asyncio
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 
 from ctui import CommandError, CommandResult
 
@@ -248,17 +248,19 @@ class JobRunner:
         return CommandResult.success()
 
     async def stop(self, reason: str = "stopped") -> list[Job]:
-        """End every running job, and return them."""
+        """End every running job and transmission, and return the jobs."""
         self.stops += 1
         jobs = list(self.running)
         for job in jobs:
             job.stop(reason)
         dongle = self.app.connection.dongle
-        if jobs and dongle and not dongle.lost:
-            # Without this, a packet on the air would have to end first. If it fails,
-            # that is what happens.
-            with suppress(CommandError):
+        if dongle and not dongle.lost and (jobs or self.app.sending):
+            # Without this, a packet on the air would have to end by itself.
+            try:
                 await asyncio.to_thread(dongle.abort)
+            except CommandError as error:
+                if not dongle.lost:
+                    self.app.pane.append(f"The packet cannot be interrupted: {error}")
         if tasks := {job.task for job in jobs if job.task}:
             _, late = await asyncio.wait(tasks, timeout=STOP_TIMEOUT)
             for task in late:

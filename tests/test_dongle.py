@@ -14,7 +14,7 @@ from support import simulated
 from usb.core import USBError, USBTimeoutError
 
 from ctrfcat.bits import from_bits
-from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout
+from ctrfcat.dongle import Dongle, DongleLost, DongleTimeout, TransmissionStopped
 from ctrfcat.options import Modulation, SyncMode
 from ctrfcat.simulator import Gate, Sensor, SimulatedDongle
 
@@ -317,7 +317,7 @@ class TransmitTests(unittest.TestCase):
             dongle.stop_sending.set()
             with self.assertRaises(CommandError) as caught:
                 dongle.transmit(bytes(5000))
-            self.assertIn("Stopped", str(caught.exception))
+            self.assertIn("stopped before", str(caught.exception))
             self.assertEqual(handle.sent, [])
             self.assertEqual(dongle.snapshot().configuration, before)
             dongle.stop_sending.clear()
@@ -336,7 +336,7 @@ class TransmitTests(unittest.TestCase):
             self._slow(dongle)
             threading.Timer(0.1, dongle.abort).start()
             started = time.monotonic()
-            with self.assertRaisesRegex(CommandError, "Stopped"):
+            with self.assertRaises(TransmissionStopped):
                 dongle.transmit(bytes(60))
             self.assertLess(time.monotonic() - started, 0.4)
             self.assertEqual((handle.sent, handle.hung), ([], False))
@@ -359,7 +359,7 @@ class TransmitTests(unittest.TestCase):
             self._slow(dongle)
             with self._delay_commands(handle, 0.05):
                 threading.Timer(0.02, dongle.abort).start()
-                with self.assertRaisesRegex(CommandError, "Stopped"):
+                with self.assertRaises(TransmissionStopped):
                     dongle.transmit(bytes(60))
             self.assertEqual((handle.sent, handle.hung), ([], False))
 

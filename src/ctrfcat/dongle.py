@@ -71,6 +71,10 @@ class DongleLost(CommandError):
     """The dongle was unplugged or stopped responding on USB."""
 
 
+class TransmissionStopped(CommandError):
+    """The user ended a transmission before all of it was sent."""
+
+
 class DongleTimeout(CommandError, rflib.ChipconUsbTimeoutException):
     """The dongle did not answer in time.
 
@@ -309,7 +313,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         rflib it would be taken for the answer to every following command.
         """
         if self._sending and self.stop_sending.is_set():
-            raise CommandError("Stopped before the transmission was complete")
+            raise TransmissionStopped("Transmission stopped before it was complete")
         if len(buf) > MAX_COMMAND:
             raise CommandError(f"A dongle command holds at most {MAX_COMMAND} bytes")
         self.recvAll(app, cmd)
@@ -624,7 +628,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
         else:
             self._transmit_packet(data, radio.airtime(len(data)))
         if self.stop_sending.is_set():
-            raise CommandError("Stopped before the transmission was complete")
+            raise TransmissionStopped("Transmission stopped before it was complete")
         if guarded and tuple(self.getDebugCodes())[1:] == (NEVER_TRANSMITTED,):
             raise CommandError(
                 "The channel was busy, so the radio did not transmit. Use radio set "
