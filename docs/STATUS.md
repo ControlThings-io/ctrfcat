@@ -33,6 +33,12 @@ hopping, and resets. More was checked by hand: frames of 2000 bytes, captures an
 saved settings, registers and memory, AES against OpenSSL, and rflib on its own before
 and after ctrfcat.
 
+Dongles were pulled out while they listened, while they transmitted without end, and
+during `ctrfcat -c 'radio listen'`. Each time ctrfcat said so at once, kept the capture,
+and ended the job, or the run with exit code 2. The other dongle went on, and the pulled
+one worked again after plugging it in, `dongle start`, and `radio config load last`. For
+an instant, `dongle discover` can still list a dongle that was just pulled out.
+
 While two dongles hopped with 300 ms per channel, 14431 of 14440 packets arrived in three
 runs of up to nine minutes, and none of them locked up a dongle.
 
@@ -49,7 +55,7 @@ What remains to know:
 
 1. **Hopping for longer.** Measure when two dongles fall out of step.
 2. **What only a person can check.** [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) lists
-   it: other devices, Windows, macOS, unplugging, and an SDR.
+   it: other devices, Windows, macOS, and an SDR.
 3. **Firmware findings.** The overview in [RFCAT_ISSUES.md](RFCAT_ISSUES.md) says which
    ones the dongles have shown. The others come from reading the source.
 4. **Decisions to confirm.** Entries marked *Chosen* in [DECISIONS.md](DECISIONS.md) were

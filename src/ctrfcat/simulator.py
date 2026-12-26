@@ -352,9 +352,11 @@ class SimulatedDongle:
     def bulkRead(self, _endpoint: int, size: int, timeout: int = 100) -> bytes:
         """Return the next message, waiting for replies and radio traffic."""
         deadline = time.monotonic() + timeout / 1000
+        waiting = False
         with self._lock:
             while True:
-                self._check()
+                self._check(waiting)
+                waiting = True
                 self._advance(time.monotonic())
                 if self._output:
                     message = self._output.popleft()
@@ -420,9 +422,15 @@ class SimulatedDongle:
 
     # Firmware ----------------------------------------------------------------
 
-    def _check(self) -> None:
-        """Raise pyusb's error for a missing device."""
+    def _check(self, waiting: bool = False) -> None:
+        """Raise pyusb's error for a missing device.
+
+        On Linux, a transfer that waits while a dongle is unplugged fails differently
+        from the ones that come later.
+        """
         if time.monotonic() >= self._gone:
+            if waiting:
+                raise USBError("Input/Output Error", error_code=-1, errno=errno.EIO)
             raise USBError(
                 "No such device (it may have been disconnected)",
                 error_code=-4,

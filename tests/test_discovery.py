@@ -309,7 +309,7 @@ class UsbTests(AppTestCase):
         """The loss is noticed at once, and the dongle can be started again."""
         await self.run_all("dongle start 1", "radio listen")
         self.bus.unplug(self.second)
-        await self.until("Dongle LOST: .*No such device")
+        await self.until("Dongle LOST: The dongle was disconnected")
         self.assertEqual((self.second.handles, self.second.claimed), (0, False))
         await self.assert_refused("dongle start 1", r"Connected: 0 \(YARD Stick One")
         self.bus.plug(UsbDongle(port=2))

@@ -28,7 +28,7 @@ firmware `r0606` on Linux.
 - [x] `radio status` agrees with `print(d.reprRadioConfig())` in `rfcat -r`, except for
   the DC filter and the packet format, which RfCat misreports (L17, L23).
 - [x] rflib 2.0.1 on its own can use the dongle after ctrfcat, and the other way round.
-- [ ] Pull the dongle out during `radio listen`. A message says so, and `dongle start`
+- [x] Pull the dongle out during `radio listen`. A message says so, and `dongle start`
   works after plugging it in again.
 - [x] `dongle reset` restores the firmware's defaults, and the dongle still answers. In
   about 1 of 50 cases it had to be plugged in again (F24).
