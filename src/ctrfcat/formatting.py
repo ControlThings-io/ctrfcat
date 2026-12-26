@@ -141,8 +141,13 @@ class PacketTable:
         encoding: Encoding | None = None,
         columns: int = DEFAULT_COLUMNS,
         extras: tuple[Column, ...] = (),
+        brief: bool = False,
     ):
-        """Choose the columns; view and encoding only affect the display."""
+        """Choose the columns; view and encoding only affect the display.
+
+        brief shows one line of hex per packet, whatever its length.
+        """
+        self.brief = brief
         self.view = view or View("hex")
         self.encoding = encoding or Encoding("none")
         self.extras = extras
@@ -187,6 +192,9 @@ class PacketTable:
             f"{len(data):>3}",
             *(column.text(packet) for column in self.extras),
         ]
+        if self.brief and len(data) > self.hex_width:
+            # The length has its own column, so this only says that more follows.
+            data, note = data[: self.hex_width], " \u2026" + note
         first, *rest = self.payload(data, drate)
         lines = ["  ".join([*cells, first]), *(self.indent + line for line in rest)]
         lines[-1] += note

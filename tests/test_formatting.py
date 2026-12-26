@@ -94,6 +94,17 @@ class PacketTableTests(unittest.TestCase):
         rows = [table.row(packet, drate) for packet in packets]
         return [table.header, *"\n".join(rows).splitlines()]
 
+    def test_brief_rows(self):
+        """A long payload takes one line, and says that it goes on."""
+        packets = [Packet(bytes(length), MOMENT, "rx", {}, 1) for length in (250, 8)]
+        for columns in (80, 100, 160):
+            with self.subTest(columns=columns):
+                table = {"columns": columns, "extras": (CARRIER,), "brief": True}
+                _, long, short = self.rows(packets, **table)
+                self.assertRegex(long, r"  250 .*  (00){8,32}  \|\.{8,32}\| \u2026$")
+                self.assertLess(len(long), columns)
+                self.assertTrue(short.endswith("|........|"))
+
     def test_columns_line_up(self):
         """Every row puts its values below their titles."""
         packets = [

@@ -408,6 +408,8 @@ class ScanJob(ReceiveJob):
     ):
         """dwell is the time per frequency in seconds; done counts passes."""
         super().__init__(app, extras=(CARRIER,), **options)
+        # Blocks are long, and what counts here is where they arrive.
+        self.table.brief = True
         self.freqs = freqs
         self.dwell = dwell
         self.drate = drate
