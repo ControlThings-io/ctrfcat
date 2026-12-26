@@ -1,6 +1,6 @@
-"""Demonstrate the rflib defects that CTRFCAT works around.
+"""Demonstrate the rflib defects that ctrfcat works around.
 
-Every test runs rflib as installed, without CTRFCAT's corrections, and passes while
+Every test runs rflib as installed, without ctrfcat's corrections, and passes while
 the defect exists. If one fails after an update of rfcat, that defect is fixed and
 its workaround may be obsolete. docs/RFCAT_ISSUES.md explains each number.
 

@@ -1,7 +1,7 @@
 [project]
 name = "ctrfcat"
 version = "0.1.0"
-description = "A sub-GHz radio research tool for RfCat dongles, made for penetration testers"
+description = "ControlThings RFCat: a sub-GHz radio research tool for RfCat dongles, made for penetration testers"
 authors = [{ name = "Justin Searle", email = "justin@controlthings.io" }]
 requires-python = ">=3.11,<4"
 readme = "README.md"

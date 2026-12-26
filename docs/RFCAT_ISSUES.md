@@ -1,14 +1,14 @@
 # RfCat issues and workarounds
 
-This file lists the defects found in RfCat while building CTRFCAT, how CTRFCAT
-avoids each one, and what a fix could look like. It is meant for deciding on a fork
-of RfCat and for reporting the issues to the upstream project.
+This file lists the defects found in RfCat while building ctrfcat (ControlThings
+RFCat), how ctrfcat avoids each one, and what a fix could look like. It is meant for
+deciding on a fork of RfCat and for reporting the issues to the upstream project.
 
 ## How this was checked
 
 | Source | Version |
 | --- | --- |
-| rfcat from PyPI, which CTRFCAT installs | 2.0.1 |
+| rfcat from PyPI, which ctrfcat installs | 2.0.1 |
 | [atlas0fd00m/rfcat](https://github.com/atlas0fd00m/rfcat) `master` | 3.0.1, commit `0618051` (2026-11-20), not on PyPI |
 
 Locations such as `chipcon_nic.py:300 setFreq` name the line and its function in
@@ -16,7 +16,7 @@ commit `0618051`.
 
 - **Library issues (L)** are in the Python package `rflib`. Unless an entry says
   otherwise, `tests/test_rfcat_issues.py` demonstrates it by running the unmodified
-  library against CTRFCAT's simulated dongle. The same tests ran against both
+  library against ctrfcat's simulated dongle. The same tests ran against both
   versions.
 - **Firmware issues (F)** come from reading the C source. **None of them has been
   reproduced on hardware**, and dongles may carry older firmware than this source.
@@ -107,7 +107,7 @@ cosmetic or rare.
    valuable are L07, L08, L15, L17, L21, L27, L31, L32, and L38, because they
    produce wrong results without an error. Most are changes of one to three lines.
 2. **A library that can be embedded** needs L01 to L05: raise instead of retrying,
-   exiting, or printing, and add `close()`. CTRFCAT's `src/ctrfcat/dongle.py` is a
+   exiting, or printing, and add `close()`. ctrfcat's `src/ctrfcat/dongle.py` is a
    working example with one reader thread instead of three threads.
 3. **Firmware fixes** need new firmware on every dongle. F03 and F04 matter most,
    since they can hang it; F01, F02, and F05 come next, since they affect every
@@ -134,7 +134,7 @@ Workarounds named `Dongle.…` are in `src/ctrfcat/dongle.py`.
 choice, report the problem, or give up.
 
 - Fix: raise after one attempt, and make waiting an option.
-- CTRFCAT: `Dongle.resetup` opens the chosen device once and raises.
+- ctrfcat: `Dongle.resetup` opens the chosen device once and raises.
 
 #### L02
 
@@ -144,7 +144,7 @@ An error from `claimInterface` is dropped unless debugging is on. The program th
 fails later, at every transfer, without naming the cause.
 
 - Fix: let the error through.
-- CTRFCAT: `Dongle.resetup` reports it with advice about other programs and
+- ctrfcat: `Dongle.resetup` reports it with advice about other programs and
   permissions.
 
 #### L03
@@ -158,7 +158,7 @@ uses it. `Thread.setDaemon` is also deprecated since Python 3.10. This is eviden
 from the code and has no test.
 
 - Fix: add `close()` that ends the threads and releases the interface.
-- CTRFCAT: `Dongle.close`; one reader thread; a lost dongle is reported once and
+- ctrfcat: `Dongle.close`; one reader thread; a lost dongle is reported once and
   stays closed until the user starts it again.
 
 #### L04
@@ -168,7 +168,7 @@ from the code and has no test.
 Merely listing dongles calls `exit(0)` if one of them runs a bootloader.
 
 - Fix: skip such devices, or return them with a marker.
-- CTRFCAT: `discovery.recognized` runs a copy of this function with a harmless
+- ctrfcat: `discovery.recognized` runs a copy of this function with a harmless
   `exit`, so hardware added by a later rfcat is still found. The dongle is listed
   with an explanation.
 
@@ -182,7 +182,7 @@ also changes when a dongle is plugged in again.
 
 - Fix: sort by bus and address with a key function, and allow choosing by serial
   number.
-- CTRFCAT: `discovery.find_dongles` sorts by bus and address; `dongle start` accepts
+- ctrfcat: `discovery.find_dongles` sorts by bus and address; `dongle start` accepts
   an index or a serial number.
 
 #### L06
@@ -193,7 +193,7 @@ also changes when a dongle is plugged in again.
 dongle: 17".
 
 - Fix: use the text only when the name is `None`.
-- CTRFCAT: `Dongle.resetup` keeps the name.
+- ctrfcat: `Dongle.resetup` keeps the name.
 
 #### L07
 
@@ -206,7 +206,7 @@ spacing are wrong by the same factor. The YARD Stick One has a 24 MHz crystal an
 not affected.
 
 - Fix: default to `mhz=None` and use `self.mhz` then.
-- CTRFCAT: every setting in `settings.py` passes the detected frequency.
+- ctrfcat: every setting in `settings.py` passes the detected frequency.
 
 #### L13
 
@@ -216,7 +216,7 @@ The method prints a message and returns −1, which leaves `mhz` and the chip na
 undefined.
 
 - Fix: let the timeout through.
-- CTRFCAT: `Dongle.getPartNum` does so.
+- ctrfcat: `Dongle.getPartNum` does so.
 
 ### USB transfers
 
@@ -229,7 +229,7 @@ next command of the same kind gets that reply, the one after gets the previous o
 and so on until the program ends. Settings then appear to have old values.
 
 - Fix: discard queued replies for the command before sending it.
-- CTRFCAT: `Dongle.send` does so.
+- ctrfcat: `Dongle.send` does so.
 
 #### L09
 
@@ -240,7 +240,7 @@ with the next packet of the same message. The firmware receives a mixed-up comma
 With a missing dongle the retry never ends.
 
 - Fix: stop at the first error and report it to the caller.
-- CTRFCAT: `Dongle.send` writes directly and raises.
+- ctrfcat: `Dongle.send` writes directly and raises.
 
 #### L10
 
@@ -250,7 +250,7 @@ For a command without messages it calls `len(None)`, prints the exception, and
 returns `None` instead of an empty list.
 
 - Fix: use an empty list as the default.
-- CTRFCAT: `Dongle.recvAll` returns a list for a command, and a dictionary otherwise.
+- ctrfcat: `Dongle.recvAll` returns a list for a command, and a dictionary otherwise.
 
 #### L11
 
@@ -262,7 +262,7 @@ received blocks and memory reads of 496 bytes and more. It follows from libusb's
 documentation and was not reproduced.
 
 - Fix: ask for 512 bytes.
-- CTRFCAT: `READ_SIZE = 512`.
+- ctrfcat: `READ_SIZE = 512`.
 
 #### L12
 
@@ -273,7 +273,7 @@ The error text is looked up with the position code, so it is wrong or `None`.
 `clearDebugCodes` looks up its complete reply tuple and always returns `None`.
 
 - Fix: use `codes[1]`, and unpack the reply.
-- CTRFCAT: `dongle codes` decodes both values itself.
+- ctrfcat: `dongle codes` decodes both values itself.
 
 #### L14
 
@@ -283,7 +283,7 @@ It uses request 2, which is `EP0_CMD_PEEKX`. The reply is `count` bytes of memor
 starting at address `count`. The correct request 3 is in a comment above.
 
 - Fix: use `EP0_CMD_PING0`.
-- CTRFCAT: `dongle ping --ep0` does, and compares the echo.
+- ctrfcat: `dongle ping --ep0` does, and compares the echo.
 
 ### Radio, modem, and packet settings
 
@@ -297,7 +297,7 @@ fixed on `master`
 filters lose sensitivity.
 
 - Fix: release `master`'s correction.
-- CTRFCAT: `Dongle.setMdmChanBW` writes the three registers again.
+- ctrfcat: `Dongle.setMdmChanBW` writes the three registers again.
 
 #### L16
 
@@ -308,7 +308,7 @@ setEnableCCA`, fixed on `master`
 starts from the last configuration it happened to read.
 
 - Fix: release `master`'s correction, and read the configuration first.
-- CTRFCAT: `Dongle.setEnableCCA` does both.
+- ctrfcat: `Dongle.setEnableCCA` does both.
 
 #### L17
 
@@ -320,7 +320,7 @@ turns the filter off. `getEnableMdmDCFilter` returns the same bit, while
 
 - Fix: invert the value in both methods. This changes behavior for programs that
   compensate for it.
-- CTRFCAT: `Dongle.setEnableMdmDCFilter` and `getEnableMdmDCFilter`.
+- ctrfcat: `Dongle.setEnableMdmDCFilter` and `getEnableMdmDCFilter`.
 
 #### L18
 
@@ -330,7 +330,7 @@ The method accepts `mhz` but writes its argument directly to `FSCTRL0`. Values i
 hertz and negative values raise `ValueError`.
 
 - Fix: convert from hertz with the crystal frequency, as `setFsIF` does.
-- CTRFCAT: `Dongle.setFsOffset` takes hertz; `radio get fsoffset` shows hertz.
+- ctrfcat: `Dongle.setFsOffset` takes hertz; `radio get fsoffset` shows hertz.
 
 #### L19
 
@@ -341,7 +341,7 @@ The library adds up measurements in its own counter, which starts at zero. An of
 that was set by hand or restored is replaced instead of corrected.
 
 - Fix: start from `getFsOffset()`.
-- CTRFCAT: `Dongle.adjustFreqOffset`.
+- ctrfcat: `Dongle.adjustFreqOffset`.
 
 #### L20
 
@@ -350,7 +350,7 @@ that was set by hand or restored is replaced instead of corrected.
 `int()` truncates, so the error reaches a full step of 366 Hz instead of half a step.
 
 - Fix: use `round()`.
-- CTRFCAT: `Dongle.setFreq`.
+- ctrfcat: `Dongle.setFreq`.
 
 #### L21
 
@@ -362,7 +362,7 @@ raises `ValueError`; at 6000 baud it is 2 kHz; just above 38400 baud it is close
 0 Hz instead of 20 kHz.
 
 - Fix: interpolate between (2400, 5100), (38400, 20000), and (250000, 129000).
-- CTRFCAT: `Dongle.calculateMdmDeviatn`.
+- ctrfcat: `Dongle.calculateMdmDeviatn`.
 
 #### L22
 
@@ -373,7 +373,7 @@ The needed width is taken as data rate plus crystal tolerance. FSK needs about d
 rate plus twice the deviation, so wide FSK gets a filter that cuts off the signal.
 
 - Fix: add twice the deviation for FSK modulations.
-- CTRFCAT: `Dongle.calculatePktChanBW`. `modem status` also warns when the filter is
+- ctrfcat: `Dongle.calculatePktChanBW`. `modem status` also warns when the filter is
   too narrow.
 
 #### L23
@@ -384,7 +384,7 @@ reprPacketConfig`
 The field is at bits 5:4 of `PKTCTRL0`, but the report shifts by five bits.
 
 - Fix: shift by four.
-- CTRFCAT: `registers.py` defines the field; `register get PKTCTRL0` decodes it.
+- ctrfcat: `registers.py` defines the field; `register get PKTCTRL0` decodes it.
 
 #### L24
 
@@ -395,7 +395,7 @@ The documentation of level 2 promises `SYNCM_CARRIER_15_of_16`. The code sets
 
 - Fix: correct the code or the documentation. Level 3 does use carrier sense, so the
   code is probably wrong.
-- CTRFCAT: keeps the behavior and describes level 2 as it works.
+- ctrfcat: keeps the behavior and describes level 2 as it works.
 
 #### L25
 
@@ -406,7 +406,7 @@ After the first call the saved configuration is empty, which the method does not
 notice.
 
 - Fix: raise when nothing is saved.
-- CTRFCAT: `Dongle.lowballRestore` raises. It also restores large-block mode.
+- ctrfcat: `Dongle.lowballRestore` raises. It also restores large-block mode.
 
 #### L26
 
@@ -417,7 +417,7 @@ but `strobeModeReturn` ignores its argument and uses the last mode set with
 `setMode…`. After `strobeModeIDLE()` any setting turns the receiver on again.
 
 - Fix: use the argument when there is one.
-- CTRFCAT: describes strobes as momentary, and offers `radio set mode idle` for a
+- ctrfcat: describes strobes as momentary, and offers `radio set mode idle` for a
   lasting idle state.
 
 #### L29
@@ -430,7 +430,7 @@ CC2511 the neighboring value `0xC1` in TI's table means −20 dBm, while the max
 has no test.
 
 - Fix: choose the value by chip.
-- CTRFCAT: `Dongle.setMaxPower` uses TI's table in `options.py`.
+- ctrfcat: `Dongle.setMaxPower` uses TI's table in `options.py`.
 
 ### Transmission and spectrum
 
@@ -443,7 +443,7 @@ When a transmission is impossible or fails, the methods return a number and rais
 nothing. Asking to repeat more than 255 bytes, for example, sends nothing at all.
 
 - Fix: raise an exception.
-- CTRFCAT: `Dongle.transmit` and `Dongle.RFxmitLong` raise with a reason.
+- ctrfcat: `Dongle.transmit` and `Dongle.RFxmitLong` raise with a reason.
 
 #### L28
 
@@ -454,7 +454,7 @@ up to 255 bytes, but at 100 baud they take twenty. The timeout then leads to L08
 and F03.
 
 - Fix: calculate the limit from the length and the data rate.
-- CTRFCAT: `Dongle.transmit` allows twice the calculated time plus three seconds.
+- ctrfcat: `Dongle.transmit` allows twice the calculated time plus three seconds.
 
 #### L30
 
@@ -464,7 +464,7 @@ The firmware expects a block count after the length. It takes the first data byt
 instead, `B` in the default text, and tries to load 66 blocks.
 
 - Fix: add the byte, or remove the method.
-- CTRFCAT: does not offer the method; `radio xmit` sends long frames.
+- ctrfcat: does not offer the method; `radio xmit` sends long frames.
 
 #### L31
 
@@ -475,7 +475,7 @@ The method keeps a reference to `self.radiocfg` as its backup. The following
 channel spacing remain afterwards.
 
 - Fix: keep the bytes returned by `getRadioConfig()`.
-- CTRFCAT: `radio specan` restores a snapshot, which also covers F14.
+- ctrfcat: `radio specan` restores a snapshot, which also covers F14.
 
 #### L32
 
@@ -485,7 +485,7 @@ The display calculates `(value ^ 0x80) / 2 - 88`, which equals `signed / 2 - 24`
 TI's datasheet gives `signed / 2 - 74`. This is arithmetic and has no test.
 
 - Fix: subtract 138 instead of 88.
-- CTRFCAT: `settings.rssi_dbm` uses TI's formula everywhere.
+- ctrfcat: `settings.rssi_dbm` uses TI's formula everywhere.
 
 #### L33
 
@@ -495,7 +495,7 @@ The limit of 936 MHz applies to every chip, so CC2511 dongles can never use it. 
 2.0.1 the error message itself fails with `TypeError`; `master` fixed only that.
 
 - Fix: choose the limit by chip.
-- CTRFCAT: `radio specan` checks the range against the chip's bands.
+- ctrfcat: `radio specan` checks the range against the chip's bands.
 
 ### Hopping
 
@@ -509,7 +509,7 @@ each channel. `master` divides correctly, but periods below about 2 ms still bec
 zero.
 
 - Fix: release `master`'s correction, and start the search at 1.
-- CTRFCAT: `Dongle.setMACperiod`; `hop set period` shows the period that results.
+- ctrfcat: `Dongle.setMACperiod`; `hop set period` shows the period that results.
 
 #### L35
 
@@ -518,7 +518,7 @@ zero.
 The reply holds two 16-bit fields, threshold and timer, which are read as one number.
 
 - Fix: unpack `<HH`.
-- CTRFCAT: `hop status` reads the threshold from `getMACdata`.
+- ctrfcat: `hop status` reads the threshold from `getMACdata`.
 
 #### L36
 
@@ -528,11 +528,11 @@ The reply holds two 16-bit fields, threshold and timer, which are read as one nu
 method raises `KeyError`.
 
 - Fix: add the names.
-- CTRFCAT: reads the state from `getMACdata` and accepts unknown values.
+- ctrfcat: reads the state from `getMACdata` and accepts unknown values.
 
 ### Files and bit tools
 
-CTRFCAT does not use `rflib.bits`. `src/ctrfcat/bits.py` replaces it and is tested
+ctrfcat does not use `rflib.bits`. `src/ctrfcat/bits.py` replaces it and is tested
 with published vectors.
 
 #### L37
@@ -544,7 +544,7 @@ with published vectors.
 which can run code when a file from someone else is loaded.
 
 - Fix: release `master`'s correction, or better, use a plain format.
-- CTRFCAT: stores captures in the project and exports JSON, CSV, and text.
+- ctrfcat: stores captures in the project and exports JSON, CSV, and text.
 
 #### L38
 
@@ -554,7 +554,7 @@ The loop ends one byte early. The default seed `0xffff` is also wider than the
 seven-bit register it fills.
 
 - Fix: iterate over the complete input.
-- CTRFCAT: `bits.whiten`.
+- ctrfcat: `bits.whiten`.
 
 #### L39
 
@@ -564,7 +564,7 @@ The arguments of `manchester_decode` are swapped, an empty `except` hides the er
 and there is no `return`.
 
 - Fix: correct the call and return the list.
-- CTRFCAT: `bits.find_manchester`.
+- ctrfcat: `bits.find_manchester`.
 
 #### L40
 
@@ -576,7 +576,7 @@ byte, and for an odd number of bytes the last half byte is not shifted into plac
 because `obyte << 4` discards its result.
 
 - Fix: append every byte, and use `obyte <<= 4`.
-- CTRFCAT: `bits.encode` and `bits.decode`.
+- ctrfcat: `bits.encode` and `bits.decode`.
 
 #### L41
 
@@ -586,7 +586,7 @@ It takes the length from its empty result list instead of the input. The value i
 used afterwards.
 
 - Fix: remove the line.
-- CTRFCAT: `bits` commands show shifted and reversed data separately.
+- ctrfcat: `bits` commands show shifted and reversed data separately.
 
 #### L42
 
@@ -598,7 +598,7 @@ write debugging output to the terminal. `ping`, `discover`, `scan`, `RFlisten`, 
 the Enter key on standard input. They cannot be used from another interface.
 
 - Fix: return or yield results, and print only in the interactive tool.
-- CTRFCAT: reimplements these loops as jobs that any interface can stop.
+- ctrfcat: reimplements these loops as jobs that any interface can stop.
 
 ## Firmware issues
 
@@ -615,7 +615,7 @@ with a literal zero. `RFxmit(data, repeat=10)` sends the data once.
 
 - Fix: pass `repeat`. Check F18 and the infinite mode in `transmit` first, since that
   code then runs for the first time.
-- CTRFCAT: repeats on the computer. It sends fixed-length data as one continuous
+- ctrfcat: repeats on the computer. It sends fixed-length data as one continuous
   frame, and says how the repeats were sent.
 
 #### F02
@@ -626,7 +626,7 @@ When clear-channel checks keep the radio from transmitting, `transmit` stores a 
 code and still returns 1.
 
 - Fix: return an error, and make the library raise it.
-- CTRFCAT: `Dongle.transmit` clears the debug codes before and checks them after a
+- ctrfcat: `Dongle.transmit` clears the debug codes before and checks them after a
   packet whenever clear-channel checks are on.
 
 #### F03
@@ -645,7 +645,7 @@ a program is closed while it sends.
 
 - Fix: do not run `processOUTEP5` when `handleOUTEP5` returns −1, and do not process
   commands from inside a handler.
-- CTRFCAT: never sends a command before the previous packet is finished. To stop a
+- ctrfcat: never sends a command before the previous packet is finished. To stop a
   packet, `Dongle.abort` writes the idle strobe with a control request.
 
 #### F04
@@ -660,7 +660,7 @@ in permanent transmit mode happens only for moments. The common sequence `setMod
 `RFxmit`, `setModeIDLE` appears to work in practice, but depends on that.
 
 - Fix: add a limit to each loop and report an error.
-- CTRFCAT: `Dongle.setModeTX` requires clear-channel checks to be off, and
+- ctrfcat: `Dongle.setModeTX` requires clear-channel checks to be off, and
   `Dongle.transmit` refuses while permanent transmit mode is on.
 
 #### F05
@@ -673,7 +673,7 @@ to fixed length. Nothing is received correctly afterwards. `transmit` restores
 `PKTLEN`; `transmit_long` does not.
 
 - Fix: save both registers and restore them after the last part.
-- CTRFCAT: `Dongle.RFxmitLong` restores them.
+- ctrfcat: `Dongle.RFxmitLong` restores them.
 
 #### F14
 
@@ -683,7 +683,7 @@ Spectrum mode writes `PKTCTRL1`, `PKTCTRL0`, `FSCTRL1`, `FSCTRL0`, `MCSM0`, and
 `AGCCTRL2`. Stopping it does not restore them, and the radio stays idle.
 
 - Fix: save and restore them.
-- CTRFCAT: restores a snapshot of all registers and the previous mode.
+- ctrfcat: restores a snapshot of all registers and the previous mode.
 
 #### F15
 
@@ -693,7 +693,7 @@ Spectrum mode writes `PKTCTRL1`, `PKTCTRL0`, `FSCTRL1`, `FSCTRL0`, `MCSM0`, and
 After `RFrecv(blocksize=0)` nothing is received until a mode is set.
 
 - Fix: return to the previous mode.
-- CTRFCAT: `Dongle.set_blocksize` sets the mode again.
+- ctrfcat: `Dongle.set_blocksize` sets the mode again.
 
 #### F16
 
@@ -704,7 +704,7 @@ passes only the payload to the computer. The registers cannot replace them, beca
 they are overwritten as soon as reception continues.
 
 - Fix: deliver the two bytes, for example with a new message type.
-- CTRFCAT: does not show signal quality per packet as if it were known. `--rssi`
+- ctrfcat: does not show signal quality per packet as if it were known. `--rssi`
   shows the channel level just after a packet and says so.
 
 #### F17
@@ -715,7 +715,7 @@ The receive buffer holds 512 bytes, while the library accepts block sizes up to 
 in `RFrecv`. The last bytes overwrite each other.
 
 - Fix: limit the library to 512.
-- CTRFCAT: accepts up to 512.
+- ctrfcat: accepts up to 512.
 
 #### F18
 
@@ -725,7 +725,7 @@ The library documents 65535 as endless. The interrupt handler compares the 16-bi
 counter with 255. F01 hides this today.
 
 - Fix: compare with 65535.
-- CTRFCAT: repeats on the computer, and 65535 means until stopped.
+- ctrfcat: repeats on the computer, and 65535 means until stopped.
 
 ### Memory access
 
@@ -737,7 +737,7 @@ It uses `ep5.OUTbytesleft` as its length, which is already zero when the handler
 runs. The reply looks like success. `CMD_POKE` works.
 
 - Fix: use `OUTlen - 2`, or remove the command.
-- CTRFCAT: does not offer `pokeReg`; `memory poke` and `register set` cover it.
+- ctrfcat: does not offer `pokeReg`; `memory poke` and `register set` cover it.
 
 ### Frequency hopping
 
@@ -749,7 +749,7 @@ runs. The reply looks like success. `CMD_POKE` works.
 hopping state is filled with unrelated memory.
 
 - Fix: copy from `buf`.
-- CTRFCAT: does not offer `setMACdata`. `hop set state`, `period`, and `threshold` use
+- ctrfcat: does not offer `setMACdata`. `hop set state`, `period`, and `threshold` use
   the commands that work.
 
 #### F08
@@ -761,7 +761,7 @@ entries, which stays 83. With a list of 10 channels, the other 73 entries keep t
 old channels. Only the broken F07 could change the number.
 
 - Fix: set both values.
-- CTRFCAT: `Dongle.load_channels` repeats a short list until the table is full.
+- ctrfcat: `Dongle.load_channels` repeats a short list until the table is full.
 
 #### F09
 
@@ -772,7 +772,7 @@ the table. The radio is tuned to another channel than the reply says, except wit
 default list. The position also wraps at 880 instead of at the end of the list.
 
 - Fix: call `PHY_set_channel`, and wrap at `NumChannelHops`.
-- CTRFCAT: `Dongle.nextChannel` steps through the list itself.
+- ctrfcat: `Dongle.nextChannel` steps through the list itself.
 
 #### F10
 
@@ -783,7 +783,7 @@ places are taken. Queued packets are sent only in the states SYNCHED, SYNC_MASTE
 and SYNCINGMASTER; otherwise they wait without a hint.
 
 - Fix: return distinct codes.
-- CTRFCAT: `Dongle.FHSSxmit` checks the state and length first and reads the debug
+- ctrfcat: `Dongle.FHSSxmit` checks the state and length first and reads the debug
   messages afterwards.
 
 #### F11
@@ -795,7 +795,7 @@ byte together with a length. `transmit` then inserts another length byte. The pa
 contains the length twice and lacks its last byte.
 
 - Fix: always pass a pointer to the data.
-- CTRFCAT: `Dongle.FHSSxmit` refuses, and suggests a fixed length with the length
+- ctrfcat: `Dongle.FHSSxmit` refuses, and suggests a fixed length with the length
   byte as part of the data.
 
 #### F12
@@ -809,7 +809,7 @@ channel is enough to loop forever without answering on USB. The cell ID is store
 never compared.
 
 - Fix: read RSSI as a signed value, end after one pass, and use or remove the ID.
-- CTRFCAT: `Dongle.mac_SyncCell` tunes to the current hop channel and sets the state
+- ctrfcat: `Dongle.mac_SyncCell` tunes to the current hop channel and sets the state
   SYNCHING, which has the same effect without the search. It offers no cell ID.
 
 #### F13
@@ -820,7 +820,7 @@ The library sends 32 bits, the field has 16, and the firmware copies one byte. A
 threshold of 256 becomes 0.
 
 - Fix: copy both bytes.
-- CTRFCAT: `hop set threshold` accepts 1 to 255.
+- ctrfcat: `hop set threshold` accepts 1 to 255.
 
 #### F19
 
@@ -829,7 +829,7 @@ threshold of 256 becomes 0.
 A 28-byte array is sent from index 1 with a length of 28.
 
 - Fix: send 27 bytes, or enlarge the array.
-- CTRFCAT: not affected. The last byte of a beacon is undefined.
+- ctrfcat: not affected. The last byte of a beacon is undefined.
 
 #### F20
 
@@ -840,21 +840,21 @@ The timer interrupt calls `transmit`, which calls `usbProcessEvents`. If the mai
 is handling USB at that moment, both work on the same buffers. The effect is unknown.
 
 - Fix: only mark the packet as due in the interrupt, and send it from the main loop.
-- CTRFCAT: cannot avoid it. `hop xmit` is on the hardware checklist.
+- ctrfcat: cannot avoid it. `hop xmit` is on the hardware checklist.
 
-## Limitations that shaped CTRFCAT
+## Limitations that shaped ctrfcat
 
 These are design choices rather than defects.
 
 - The Qt spectrum analyzer needs PySide2 on 2.0.1, which has no packages for Python
-  3.11 and later; `master` moved to PySide6. CTRFCAT draws the spectrum in the
+  3.11 and later; `master` moved to PySide6. ctrfcat draws the spectrum in the
   terminal.
 - `makePktFLEN` accepts more than 255 bytes, but reception also needs
-  `RFrecv(blocksize=…)`. CTRFCAT's `packet set flen` does both.
+  `RFrecv(blocksize=…)`. ctrfcat's `packet set flen` does both.
 - Setting a mode rewrites the lower half of `MCSM1`, so the radio's behavior after a
   packet cannot be changed permanently with a register.
 - AES pads data to 16 bytes, and nothing marks the padding in a received packet.
 - Only YARD Stick One firmware controls amplifiers; `setAmpMode` is accepted and has
   no effect elsewhere.
-- `InverseCat` changes the signatures of `RFxmit` and `RFrecv`. CTRFCAT's
+- `InverseCat` changes the signatures of `RFxmit` and `RFrecv`. ctrfcat's
   `packet set endec invert` replaces it.

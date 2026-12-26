@@ -195,7 +195,7 @@ class TransportTests(unittest.TestCase):
 
 
 class CorrectionTests(unittest.TestCase):
-    """rflib defects that CTRFCAT works around; see docs/DECISIONS.md."""
+    """rflib defects that ctrfcat works around; see docs/DECISIONS.md."""
 
     def test_frequency_does_not_drift(self):
         """Setting a frequency that was read back changes nothing."""

@@ -158,7 +158,7 @@ class Dongle(rflib.RfCat):  # pylint: disable=too-many-public-methods
     def answers(self) -> bool:
         """Return whether the firmware echoes a ping."""
         try:
-            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_PING, b"CTRFCAT", PING_TIMEOUT)
+            self.send(rflib.APP_SYSTEM, rflib.SYS_CMD_PING, b"ctrfcat", PING_TIMEOUT)
         except DongleTimeout:
             return False
         return True
