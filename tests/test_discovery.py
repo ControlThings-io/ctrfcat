@@ -276,8 +276,8 @@ class UsbTests(AppTestCase):
         self.assertNotIn("LOST", self.shown)
 
     async def test_resetting_the_port_revives_a_stuck_dongle(self):
-        """It answers nothing, so it can only be started in safe mode."""
-        self.second.firmware.hung = True
+        """It names no serial number before, but it is the same dongle afterwards."""
+        self.second.firmware.hung = self.second.mute = True
         with patch("ctrfcat.dongle.PING_TIMEOUT", 20):
             await self.assert_refused("dongle start 1", "--safe.*dongle reset --usb")
         with patch("ctrfcat.connection.RESTART_DELAY", 0.01):

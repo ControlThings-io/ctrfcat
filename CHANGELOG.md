@@ -30,7 +30,7 @@ First version of ctrfcat, ControlThings RFCat.
 
 ### Known limitations
 
-- Tested with two YARD Stick Ones on Linux. Windows, macOS, and other dongles are
+- Tested with two YARD Stick Ones on Linux and macOS. Windows and other dongles are
   untested; see `docs/HARDWARE_CHECKLIST.md`.
 - A single packet of up to 255 bytes can't be stopped before it ends.
 - RfCat's firmware may need `dongle reset` before it takes another AES key, and only its

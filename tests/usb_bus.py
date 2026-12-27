@@ -191,7 +191,7 @@ class UsbBus(IBackend):
     def reset_device(self, dev_handle):
         """Restart USB, after which stuck firmware listens again."""
         dongle, firmware = dev_handle
-        firmware.hung = False
+        firmware.hung = dongle.mute = False
         dongle.resets += 1
 
     def close_device(self, dev_handle):

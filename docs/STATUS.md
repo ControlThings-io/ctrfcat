@@ -20,8 +20,8 @@ Last reconciled: 2026-12-26, with the first pull request.
 | black, isort, pylint | pass |
 | Wheel and sdist, each installed alone and smoke-tested | pass |
 | Terminal UI in tmux, web UI in Chromium, with the simulated dongle | used by hand |
-| A libusb of the operating system on Windows and macOS | not tried; CI has no USB devices |
-| Two YARD Stick Ones with firmware `r0606` on Linux, see below | pass |
+| A libusb of the operating system on Windows and macOS | not tried; the one that ctrfcat installs works on macOS |
+| Two YARD Stick Ones with firmware `r0606` on Linux and macOS, see below | pass |
 
 ## Hardware
 
@@ -39,6 +39,16 @@ and ended the job, or the run with exit code 2. The other dongle went on, and th
 one worked again after plugging it in, `dongle start`, and `radio config load last`. For
 an instant, `dongle discover` can still list a dongle that was just pulled out.
 
+A Mac Studio with macOS 15.8 needed neither a driver nor a libusb. The unit tests passed
+there, and `tests/hardware_test.py` passed 8 of 9 times at 868 and 915 MHz, four of them
+with `--reset`; once, a packet got lost. After that, 2000 of 2000 packets with the same
+settings arrived. Around 433 MHz the Mac's surroundings were noisy, at about −90 dBm
+without a transmitter. There the tests for a free channel and for an OOK remote failed
+most of the time. Pulling out dongles worked as on Linux.
+
+ctrfcat was killed 22 times while packets arrived, and the dongle answered each time
+afterwards. Before it read what was left first, the dongle hung (F31).
+
 While two dongles hopped with 300 ms per channel, 14431 of 14440 packets arrived in three
 runs of up to nine minutes, and none of them locked up a dongle.
 
@@ -55,7 +65,7 @@ What remains to know:
 
 1. **Hopping for longer.** Measure when two dongles fall out of step.
 2. **What only a person can check.** [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) lists
-   it: other devices, Windows, macOS, and an SDR.
+   it: other devices, Windows, and an SDR.
 3. **Firmware findings.** The overview in [RFCAT_ISSUES.md](RFCAT_ISSUES.md) says which
    ones the dongles have shown. The others come from reading the source.
 4. **Decisions to confirm.** Entries marked *Chosen* in [DECISIONS.md](DECISIONS.md) were

@@ -8,7 +8,7 @@ set CTRFCAT_FREQ, for example to 915M, for another frequency. --reset also resta
 dongle, which sometimes needs to be plugged in again afterwards.
 
 The unit tests do not run this file. A failure on a busy frequency may only mean that
-a packet was lost.
+a packet was lost. Where a computer makes noise around 433 MHz, try CTRFCAT_FREQ=915M.
 """
 
 import asyncio

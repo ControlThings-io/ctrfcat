@@ -24,8 +24,9 @@ Features in 0.1.0:
 - Workarounds for more than 40 defects in RfCat 2.0.1, each described in
   [RfCat issues](docs/RFCAT_ISSUES.md)
 
-ctrfcat was tested with two YARD Stick Ones on Linux. Windows, macOS, and other dongles
-are untested. RfCat's firmware can lock up while it hops, though this became rare. [Project status](docs/STATUS.md) has the details.
+ctrfcat was tested with two YARD Stick Ones on Linux and macOS. Windows and other
+dongles are untested. RfCat's firmware can lock up while it hops, though this became
+rare. [Project status](docs/STATUS.md) has the details.
 
 ## Installation
 

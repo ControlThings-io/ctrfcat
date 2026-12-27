@@ -112,7 +112,7 @@ cosmetic or rare.
 | [F28](#f28) | A dongle that joins a hopping network does not stay in step | High | yes |
 | [F29](#f29) | After a packet, transmit mode does nothing | High | yes |
 | [F30](#f30) | After some long frames, every packet has wrong content | High | yes |
-| [F31](#f31) | A program that vanishes while packets arrive can hang the dongle | High | once |
+| [F31](#f31) | A program that vanishes while packets arrive leaves a dongle that hangs | High | yes |
 
 ## Suggestions for a fork or for reports
 
@@ -1076,23 +1076,24 @@ a timeout.
 
 #### F31
 
-**Waiting for the computer to fetch a message has no time limit.**
+**Waiting for the computer to read a message has no time limit.**
 `chipcon_usb.c:139 txdata`
 
-The loop that waits until the previous message was fetched counts down from
+The loop that waits until the previous message was read counts down from
 `TXDATA_MAX_WAIT`, but the check of the counter is commented out. A dongle in receive
-mode sends every packet to the computer. If a program ends without setting idle mode,
-nobody fetches them, and the firmware waits inside `txdata` instead of handling commands.
+mode sends every packet to the computer. When a program is killed or its terminal is
+closed, nobody reads them, and the firmware waits inside `txdata` with two packets left.
 
-On a YARD Stick One this happened once: nothing read its packets any more while the
-other dongle went on sending, and the next `dongle start` got no answer.
-`dongle reset --usb` made it work again. It should have gone on once the next program
-read the waiting message. Why it did not is not known, and the test was not repeated.
+It goes on as soon as the next program reads. In 9 of 9 tries, a YARD Stick One answered
+after both packets were read. But if the next program sends a command first, the dongle
+stops answering, which happened in each of three tries. Only `dongle reset --usb` or
+plugging it in again helps then. While it waits, it doesn't even tell its manufacturer
+and serial number.
 
 - Fix: check the counter, and drop the message when the time is up.
-- ctrfcat: sets idle mode when it stops the dongle, also after Ctrl-C. A program that is
-  killed can't do that. If the dongle doesn't answer, `dongle start` names
-  `dongle start --safe` and `dongle reset --usb`.
+- ctrfcat: sets idle mode when it stops the dongle, also after Ctrl-C. At the start,
+  `Dongle.resetup` reads what is left before it sends anything. After that, the dongle
+  answered in 22 of 22 tries.
 
 ## Limitations that shaped ctrfcat
 

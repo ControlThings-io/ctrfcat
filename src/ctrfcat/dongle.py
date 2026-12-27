@@ -37,6 +37,8 @@ PACKET_SIZE = 64
 READ_SIZE = 512
 READ_TIMEOUT = 100
 PING_TIMEOUT = 500
+# Seconds to collect the messages that an earlier program did not read.
+LEFTOVERS = 0.5
 # Seconds that a packet may take beyond twice its calculated time.
 AIR_MARGIN = 3
 # The largest part of a long frame that waits in the firmware's two buffers.
@@ -136,6 +138,8 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         self._mailbox: dict[tuple[int, int], deque] = {}
         self._closed = False
         self._interrupted = False
+        # Set once no message waits to be read.
+        self._silent = threading.Event()
         self.lost = ""
         self.log: deque[tuple[float, str]] = deque(maxlen=200)
         self.stop_sending = threading.Event()
@@ -181,6 +185,8 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         self._threadGo.set()
         if self._safemode:
             return
+        # The firmware hangs if a command comes before it got rid of these (F31).
+        self._silent.wait(LEFTOVERS)
         if not any(self.answers() for _ in range(3)):
             raise CommandError(
                 "The dongle does not answer. Unplug it and plug it in again, or "
@@ -217,6 +223,7 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
                 if is_timeout(error):
                     # Packets of one message follow each other immediately.
                     stream = b""
+                    self._silent.set()
                     continue
                 errors += 1
                 if errors >= MAX_ERRORS or error.errno in (errno.ENODEV, errno.EIO):

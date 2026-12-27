@@ -138,11 +138,11 @@ class Found:
         """Return whether other is this dongle, perhaps after a restart.
 
         Dongles with the same firmware release share their serial number, so only
-        the port tells them apart.
+        the port tells them apart. One that does not answer has no serial number.
         """
-        return (self.usb_id, self.serial, self.port) == (
+        serials = {self.serial, other.serial} - {""}
+        return len(serials) < 2 and (self.usb_id, self.port) == (
             other.usb_id,
-            other.serial,
             other.port,
         )
 

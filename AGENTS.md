@@ -20,9 +20,9 @@ packet, nested, until its stack is full (F03 in
 packet; don't write to the endpoint in any other way. Read D07 before changing
 `dongle.py`, `connection.py`, or `transmitting.py`.
 
-ctrfcat was tested with two YARD Stick Ones on Linux; STATUS.md says how. Don't describe
-other behavior as proven when only the simulated dongle showed it. Add what only hardware
-can show to `tests/hardware_test.py`, or to
+ctrfcat was tested with two YARD Stick Ones on Linux and macOS; STATUS.md says how.
+Don't describe other behavior as proven when only the simulated dongle showed it. Add
+what only hardware can show to `tests/hardware_test.py`, or to
 [docs/HARDWARE_CHECKLIST.md](docs/HARDWARE_CHECKLIST.md) if it needs a person. When a
 dongle behaves differently from the simulator, correct the simulator too.
 

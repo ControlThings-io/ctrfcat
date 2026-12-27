@@ -55,6 +55,14 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(dongle.getMARCSTATE()[1], rflib.MARC_STATE_RX)
             self.assertIn(b"YARDSTICKONE", dongle.getBuildInfo())
 
+    def test_packets_that_nobody_read(self):
+        """A program that was killed leaves them, and they are read first (F31)."""
+        handle = SimulatedDongle([])
+        handle.abandon(b"first", b"second")
+        dongle = Dongle(handle)
+        self.addCleanup(dongle.close)
+        self.assertEqual(dongle.ping(1)[:2], (1, 0))
+
     def test_close_leaves_no_threads(self):
         """Each open and close returns to the same number of threads."""
         before = threading.active_count()

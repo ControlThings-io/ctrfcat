@@ -317,7 +317,7 @@ class SimulatedDongle:
         self._long_began = 0.0
         self.channels = bytes(range(83)) + bytes(797)
         self.mac = [0, 6, 0, 83, 83, 0, 0, 0, 0, 0, 0, 0]
-        self.hung = False
+        self.hung = self._abandoned = False
         self._packet: tuple[Signal, float] | None = None
         self._late: tuple[float, bytes] | None = None
         self._strobe(self.mode)
@@ -338,6 +338,7 @@ class SimulatedDongle:
         """Collect packets into a command and run it when it is complete."""
         with self._lock:
             self._check()
+            self.hung = self.hung or self._abandoned
             self._input += data
             while len(self._input) >= 4:
                 app, cmd, length = struct.unpack("<BBH", self._input[:4])
@@ -360,6 +361,7 @@ class SimulatedDongle:
                 self._advance(time.monotonic())
                 if self._output:
                     message = self._output.popleft()
+                    self._abandoned = bool(self._output)
                     if len(message) > size:
                         self._output.appendleft(message[size:])
                     return message[:size]
@@ -402,6 +404,17 @@ class SimulatedDongle:
         with self._lock:
             self._gone = 0
             self._lock.notify_all()
+
+    def abandon(self, *payloads: bytes) -> None:
+        """Hold received packets that nobody read, as after a program was killed.
+
+        The firmware waits for the computer to read them, and does not survive a
+        command meanwhile.
+        """
+        with self._lock:
+            for payload in payloads:
+                self._deliver(payload)
+            self._abandoned = True
 
     def air(self, signal: Signal) -> None:
         """Put a signal on the air now."""
