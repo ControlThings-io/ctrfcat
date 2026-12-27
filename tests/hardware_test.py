@@ -150,6 +150,12 @@ class HardwareTests(AppTestCase):
                 await self.both("packet set flen 20")
                 await self.assert_link()
 
+    async def test_pieces_of_long_frames(self):
+        """The firmware mixes up some pieces, more of them at a fast rate (F32)."""
+        settings = "modem set drate 100k", "modem set deviatn 50k"
+        await self.both(*settings, "modem set chanbw 600k", "packet set flen 512")
+        await self.assert_link(512, 20)
+
     async def test_repeats(self):
         """Repeats without a pause are one frame, and a gap is kept."""
         await self.both("packet set flen 5")

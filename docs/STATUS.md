@@ -7,7 +7,7 @@ Last reconciled: 2026-12-26, with the first pull request.
 - ctrfcat 0.1.0 is complete as a first version: every method of RfCat's `d` object has a
   command or a reason for leaving it out, in the terminal UI, web UI, and CLI.
 - It isn't published. PyPI and the `pypi` environment on GitHub aren't set up.
-- `docs/RFCAT_ISSUES.md` describes 43 defects in RfCat's library and 31 in its
+- `docs/RFCAT_ISSUES.md` describes 43 defects in RfCat's library and 32 in its
   firmware. Nothing has been reported upstream; that decision is the owner's.
 
 ## Validation
@@ -39,6 +39,12 @@ and ended the job, or the run with exit code 2. The other dongle went on, and th
 one worked again after plugging it in, `dongle start`, and `radio config load last`. For
 an instant, `dongle discover` can still list a dongle that was just pulled out.
 
+A later run on Linux passed 7 of 8 times; once, an OOK packet got lost, and none of 4300
+that followed. While repeating single tests, a frame of 512 bytes arrived with wrong
+content: the firmware mixes up pieces of long frames (F32). Since ctrfcat corrects them,
+744 of 744 such frames arrived intact, and the suite passed 7 of 7 times, three with
+`--reset`. That correction was not tried on macOS and Windows.
+
 A Mac Studio with macOS 15.8 needed neither a driver nor a libusb. The unit tests passed
 there, and `tests/hardware_test.py` passed 8 of 9 times at 868 and 915 MHz, four of them
 with `--reset`; once, a packet got lost. After that, 2000 of 2000 packets with the same
@@ -51,8 +57,8 @@ The suite passed 6 of 8 times at 868 and 915 MHz, where other signals disturbed 
 3 of 3 times at 433.92 MHz after `capture stats` learned to find a remote's frames among
 noise. The Mac has not run it since. Resets and pulling out dongles worked as on Linux.
 
-ctrfcat was killed 36 times on both systems while packets arrived, and the dongle answered each time
-afterwards. Before it read what was left first, the dongle hung (F31).
+ctrfcat was killed 54 times on the three systems while packets arrived, and the dongle
+answered each time afterwards. Before it read what was left first, the dongle hung (F31).
 
 While two dongles hopped with 300 ms per channel, 14431 of 14440 packets arrived in three
 runs of up to nine minutes, and none of them locked up a dongle.
@@ -63,6 +69,9 @@ What remains to know:
   its state thousands of times. Single commands such as `hop status` did no harm so far.
 - **Dongles that hop may drift apart.** Nine minutes were no problem; longer was not tried.
   `hop sync` on one and `hop set state SYNCINGMASTER` on the other join them again.
+- **Fast data rates need more than `modem set drate`.** At 200000 and 250000 baud nearly
+  nothing arrived until the registers for the intermediate frequency, the gain control,
+  and the synthesizer had the values that TI recommends. Which of them matter is open.
 - **Noise can start a packet** every few minutes with `modem set syncmode 30_of_32`, and a
   real packet that arrives then is lost. `packet set pqt 2` prevents most of it.
 

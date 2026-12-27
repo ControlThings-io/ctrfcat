@@ -113,6 +113,7 @@ cosmetic or rare.
 | [F29](#f29) | After a packet, transmit mode does nothing | High | yes |
 | [F30](#f30) | After some long frames, every packet has wrong content | High | yes |
 | [F31](#f31) | A program that vanishes while packets arrive leaves a dongle that hangs | High | yes |
+| [F32](#f32) | Parts of a long frame are sent with wrong content | High | yes |
 
 ## Suggestions for a fork or for reports
 
@@ -122,8 +123,8 @@ cosmetic or rare.
 2. **A library that can be embedded** needs L01 to L05: raise instead of retrying,
    exiting, or printing, and add `close()`. ctrfcat's `src/ctrfcat/dongle.py` is a
    working example with one reader thread instead of three threads.
-3. **Firmware fixes** need new firmware on every dongle. F03, F04, F25, F30, and F31
-   matter most, since they hang the dongle or send garbage, and F24, since a working reset
+3. **Firmware fixes** need new firmware on every dongle. F03, F04, F25, and F30 to
+   F32 matter most, since they hang the dongle or send garbage, and F24, since a working reset
    would make that harmless; F01, F02, F05, and F29 come next, since they affect every
    transmission; F08, F20, and F28 decide whether hopping is usable at all.
 4. **Features worth adding** to the firmware: RSSI, LQI, and the frequency error of
@@ -817,6 +818,43 @@ frame, not even in the next session, until a frame of another size was sent.
   and at the start. It looks for the only place where the variables fit, since the
   address depends on the build.
 
+#### F32
+
+**Parts of a long frame are sent with wrong content.** `appFHSSNIC.c:258 MAC_tx`,
+`cc1111rf.c:614`
+
+The firmware sends the first 240 bytes of a long frame while the host hands over the
+rest in pieces. `MAC_tx` sometimes copies something other than the piece to the transmit
+buffer, and tells the host that all is well. Between two YARD Stick Ones, these frames
+arrived with wrong content, always from byte 240 or 480 on:
+
+| Data rate | 300 bytes | 480 bytes | 512 bytes |
+| --- | --- | --- | --- |
+| 38400 baud | 0 of 744 | 0 of 744 | 5 of 744 |
+| 100000 baud | 0 of 40 | 0 of 40 | 6 of 40 |
+| 200000 baud | 38 of 40 | 0 of 40 | 8 of 40 |
+| 250000 baud | 40 of 40 | 29 of 40 | 40 of 40 |
+
+Longer frames have more pieces. About a quarter of those with 2000 bytes contained a
+wrong piece at 38400 baud, according to the chip's memory.
+
+The wrong bytes came from flash memory at 0x00F1 and 0x00A9, where the USB descriptors
+are, or from the piece before. That suggests the cause: the transmit interrupt
+calculates `rfTxCurBufIdx * rfTxBufferEnd`, whose second factor is 0x00F1, and the
+compiler can keep the parameters of its multiplication and those of `memcpy` in the same
+place. An interrupt just before `memcpy` then replaces the source address. This was not
+checked in the compiled firmware.
+
+- Fix: don't multiply in the interrupt, or turn interrupts off until `memcpy` has read
+  its parameters.
+- ctrfcat: `Dongle._correct_piece` reads each piece back and writes it again with
+  `CMD_POKE` if it is wrong, which this doesn't affect. Afterwards, all of these frames
+  arrived intact at up to 200000 baud. If the piece before it is over by then, the frame
+  ends with an error. That never happened up to 175000 baud. At 200000 baud it did in 3
+  of 10 frames of 2000 bytes, and at 250000 baud in nearly every long frame. ctrfcat
+  can't correct frames that the dongle encrypts, nor those of firmware in which it
+  doesn't find the buffers.
+
 ### Memory access
 
 #### F06
@@ -1093,7 +1131,7 @@ and serial number.
 - Fix: check the counter, and drop the message when the time is up.
 - ctrfcat: sets idle mode when it stops the dongle, also after Ctrl-C. At the start,
   `Dongle.resetup` reads what is left before it sends anything. After that, the dongle
-  answered in 36 of 36 tries.
+  answered in 54 of 54 tries.
 
 ## Limitations that shaped ctrfcat
 

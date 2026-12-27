@@ -33,6 +33,9 @@ First version of ctrfcat, ControlThings RFCat.
 - Tested with two YARD Stick Ones on Linux, macOS, and Windows. Other dongles are
   untested; see `docs/HARDWARE_CHECKLIST.md`.
 - A single packet of up to 255 bytes can't be stopped before it ends.
+- RfCat's firmware mixes up parts of frames of more than 255 bytes. ctrfcat corrects
+  that, but above 175000 baud there may be no time for it, and the frame ends with an
+  error. With AES on, wrong parts go unnoticed.
 - RfCat's firmware may need `dongle reset` before it takes another AES key, and only its
   CBC and CBC-MAC modes work with other devices.
 - RfCat's firmware can stop answering when it gets many commands while it hops. Plugging

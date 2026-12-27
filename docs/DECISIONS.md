@@ -116,7 +116,9 @@ them few, and ends hopping when it releases the dongle.
 
 After each long frame, and at the start, ctrfcat corrects one of the firmware's variables
 in memory. Otherwise every following packet can have wrong content (F30). It writes only
-if exactly one place looks right.
+if exactly one place looks right. During a long frame, it reads each piece back and
+corrects it, because the firmware mixes some up (F32). If that comes too late, the frame
+ends with an error rather than with wrong content.
 
 ## D08 — Exact values, and advice instead of refusal
 

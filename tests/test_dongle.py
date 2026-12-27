@@ -421,6 +421,45 @@ class TransmitTests(unittest.TestCase):
                 self.assertEqual(len(handle.sent[-1].bits), size * 8)
                 self.assertEqual(dongle.snapshot().configuration, before)
 
+    def test_pieces_of_a_long_frame_are_corrected(self):
+        """The firmware copies something else now and then (F32)."""
+        frame = bytes(index % 251 for index in range(1000))
+        with simulated() as (dongle, handle):
+            dongle.setMdmSyncMode(0)
+            dongle.setEnablePktCRC(False)
+            handle.slips = 1
+            with patch.object(dongle, "_correct_piece"):
+                dongle.transmit(frame)
+            sent = from_bits(handle.sent[-1].bits)
+            self.assertEqual(sent[:480], frame[:480])
+            self.assertNotEqual(sent, frame)
+            dongle.transmit(frame)
+            self.assertEqual(from_bits(handle.sent[-1].bits), frame)
+
+    def test_a_piece_is_corrected_too_late(self):
+        """The frame ends with an error, because wrong data may have been sent."""
+        with simulated() as (dongle, handle):
+            before = dongle.snapshot().configuration
+            handle.slips = 1
+            poke = dongle.poke
+
+            def late(address, data):
+                """Write when the other buffer has been sent already."""
+                result = poke(address, data)
+                if len(data) > 100:
+                    dongle.free_queue()
+                return result
+
+            with (
+                patch.object(dongle, "poke", late),
+                self.assertRaisesRegex(CommandError, "too late"),
+            ):
+                dongle.transmit(bytes(1000))
+            self.assertEqual(handle.sent, [])
+            self.assertEqual(dongle.snapshot().configuration, before)
+            dongle.transmit(bytes(1000))
+            self.assertEqual(len(handle.sent), 1)
+
     def test_long_frame_can_be_stopped(self):
         """Stopping ends a long frame and leaves the radio usable."""
         with simulated() as (dongle, handle):

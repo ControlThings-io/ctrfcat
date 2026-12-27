@@ -57,19 +57,21 @@ MAX_COMMAND = 512
 # repeated, the bytes left, and whether it goes on from buffer to buffer.
 SENDER = struct.Struct("<BBHHHHHHB")
 QUEUE_LIMIT = 5000
+# The answer to a piece of a long frame when both of the firmware's buffers are full.
+BUFFERS_FULL = 0xFE
 TRANSMIT_ERRORS = {
     0xEC: "the data did not reach the radio in time",
     0xED: "the radio reported a transmit error",
     0xEE: "the block size does not fit the current mode",
     0xEF: "the radio is in a hopping mode; use hop stop first",
-    0xFE: "the firmware's transmit buffer stayed full",
+    BUFFERS_FULL: "the firmware's transmit buffer stayed full",
     0xFF: "the data does not fit into the firmware's transmit buffer",
 }
 # Debug code left behind when the radio never entered transmit mode.
 NEVER_TRANSMITTED = 0x13
 # AES modes that work on 32 bits at a time, and the bits that turn AES on.
 STREAM_MODES = (rflib.ENCCS_MODE_CFB, rflib.ENCCS_MODE_OFB, rflib.ENCCS_MODE_CTR)
-AES_MODE, AES_ON = 0xF0, 0x0A
+AES_MODE, AES_ON, AES_OUT = 0xF0, 0x0A, 0x08
 # Bit of PKTSTATUS that is set from the sync word to the end of a packet.
 SYNC_FOUND = 0x08
 
@@ -779,6 +781,8 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         that belongs to its last piece of data. Another thread can set stop_sending
         to end the transmission early; clear it before the next one.
         """
+        if self.endec is not None and doencoding:
+            data = self.endec.encode(data)
         if len(data) > rflib.RF_MAX_TX_LONG:
             raise CommandError(
                 f"One transmission holds at most {rflib.RF_MAX_TX_LONG} bytes"
@@ -786,10 +790,12 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
         before = self.snapshot()
         if self.getMACdata()[0] == rflib.FHSS_STATE_NONHOPPING:
             self.find_queue()
+        # The firmware encrypts the data where it would be compared.
+        check = self._queue and not self.getAESmode()[0][0] & AES_OUT
         airtime = before.airtime(LONG_BUFFERS)
         self._long_wait = int((2 * airtime + AIR_MARGIN) * 1000)
         try:
-            code = super().RFxmitLong(data, doencoding) & 0xFF
+            code = self._send_pieces(data, bool(check))
         except TransmissionStopped:
             self._cut_long_frame()
             raise
@@ -804,6 +810,42 @@ class Dongle(Hopping):  # pylint: disable=too-many-public-methods
             reason = TRANSMIT_ERRORS.get(code, f"code {code:#04x}")
             raise CommandError(f"The transmission failed: {reason}")
         return code
+
+    def _send_pieces(self, data: bytes, check: bool) -> int:
+        """Hand a long frame to the firmware as it is sent, and return its answer."""
+        size = rflib.RF_MAX_TX_CHUNK
+        frame = struct.pack("<HB", len(data), 1) + data[:size]
+        code = self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT, frame)[0][0]
+        for number, start in enumerate(range(size, len(data), size), 1):
+            if code:
+                return code
+            piece = data[start : start + size]
+            code = BUFFERS_FULL
+            while code == BUFFERS_FULL:
+                more = bytes([len(piece)]) + piece
+                code = self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, more)[0][0]
+            if check and not code:
+                self._correct_piece(number, piece)
+        return code or self.send(rflib.APP_NIC, rflib.NIC_LONG_XMIT_MORE, b"\0")[0][0]
+
+    def _correct_piece(self, number: int, piece: bytes) -> None:
+        """Write a piece again if the firmware copied something else (F32).
+
+        There is time for it while the piece before is on the air, which is in the
+        other buffer. The firmware marks that as free at its end.
+        """
+        current, previous = (
+            self._queue + place % 2 * QUEUE_STEP for place in (number, number - 1)
+        )
+        while self.peek(current + 1, len(piece)) != piece:
+            self.poke(current + 1, piece)
+            if not self.peek(previous)[0]:
+                self._cut_long_frame()
+                raise CommandError(
+                    "The transmission was stopped, because RfCat's firmware mixed up "
+                    "its data and it was too late to correct that. Try again, or use a "
+                    "lower data rate"
+                )
 
     def _cut_long_frame(self) -> None:
         """Leave transmit mode, then let the firmware clean up after its frame.

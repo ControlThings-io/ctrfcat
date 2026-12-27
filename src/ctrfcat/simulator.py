@@ -314,6 +314,10 @@ class SimulatedDongle:
         self.sweep = 0
         self.pending = b""
         self.pending_length = 0
+        # Where the last piece begins in the frame, and in memory.
+        self._piece = 0, 0
+        # The share of later pieces that get wrong content, as at 100 kBd.
+        self.slips = 0.1
         self._long_began = 0.0
         self.channels = bytes(range(83)) + bytes(797)
         self.mac = [0, 6, 0, 83, 83, 0, 0, 0, 0, 0, 0, 0]
@@ -613,16 +617,21 @@ class SimulatedDongle:
                 return b"\xef"
             self.pending_length = int.from_bytes(data[:2], "little")
             self.pending = data[3:]
+            self._buffer(0, self.pending)
             # The firmware changes these and does not change them back.
             self.memory[rflib.PKTCTRL0] &= 0xFC
             self.memory[rflib.PKTLEN] = self.pending_length & 0xFF
             self._long_began = now
             self._strobe(const.RFST_STX)
-        elif data[0]:
+            return b"\0"
+        self._take_piece()
+        if data[0]:
             gone = (now - self._long_began) * self.radio.drate / 8
             if len(self.pending) + data[0] - gone > LONG_BUFFERS:
                 return b"\xfe"
-            self.pending += data[1 : 1 + data[0]]
+            piece = data[1 : 1 + data[0]]
+            self._buffer(len(self.pending), piece)
+            self.pending += piece
         else:
             # An end marker without a frame in progress only resets the firmware.
             frame, length = self.pending, self.pending_length
@@ -644,6 +653,26 @@ class SimulatedDongle:
                 self._leave_in_queue(length)
                 return None
         return b"\0"
+
+    def _buffer(self, start: int, piece: bytes) -> None:
+        """Copy a piece of a long frame to one of the two buffers that it is sent from.
+
+        While bytes are being sent, the firmware copies something else now and then.
+        """
+        number = start // rflib.RF_MAX_TX_CHUNK
+        if number > 1 and self.noise.random() < self.slips:
+            piece = self.noise.randbytes(len(piece))
+        place = HOP_QUEUE + number % 2 * QUEUE_STEP
+        self.memory[place : place + 1 + len(piece)] = bytes([len(piece)]) + piece
+        self._piece = start, place + 1
+
+    def _take_piece(self) -> None:
+        """Send the last piece as it is in its buffer now."""
+        start, place = self._piece
+        size = len(self.pending) - start
+        if size > 0:
+            piece = bytes(self.memory[place : place + size])
+            self.pending = self.pending[:start] + piece
 
     def _leave_in_queue(self, length: int) -> None:
         """Do to the hop queue what a long frame does, which uses the same memory."""
