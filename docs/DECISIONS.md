@@ -253,7 +253,8 @@ first version is 0.1.0. A version tag publishes to
 PyPI through the workflow, after the [release checklist](../RELEASE_CHECKLIST.md).
 
 `libusb-package` is a dependency on Windows and macOS, which have no libusb of their
-own. A libusb that is already installed is used first.
+own. A libusb 1.0 that is already installed is used first. pyusb alone would also take
+libusb 0.1, which other tools install on Windows and which doesn't find the dongles.
 
 ## D20 — Division of the documents
 

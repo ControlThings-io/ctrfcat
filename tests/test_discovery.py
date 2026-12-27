@@ -15,7 +15,6 @@ import rflib
 import usb.core
 from ctui import CommandError, CommandValidationError
 from support import PATIENCE, AppTestCase, eventually
-from usb.core import NoBackendError
 from usb_bus import UsbBus, UsbDongle
 
 from ctrfcat import discovery
@@ -151,7 +150,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         for backend in (None, lambda: None):
             with (
                 self.subTest(backend=backend),
-                patch("usb.core.find", side_effect=NoBackendError("No backend")),
+                patch("usb.backend.libusb1.get_backend", lambda: None),
                 patch.object(discovery, "get_libusb1_backend", backend),
                 self.assertRaises(CommandError) as caught,
             ):
@@ -159,18 +158,14 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("apt install libusb", str(caught.exception))
 
     def test_packaged_libusb(self):
-        """libusb-package helps out where the system has no libusb."""
-        bus, search = UsbBus(UsbDongle()), usb.core.find
+        """libusb-package helps out where the system has no libusb 1.0.
 
-        def find(find_all, backend=None):
-            """Search only when a backend is given."""
-            if backend is None:
-                raise NoBackendError("No backend")
-            return search(find_all=find_all, backend=backend)
-
+        pyusb alone would take libusb 0.1, which finds nothing.
+        """
         with (
-            patch("usb.core.find", side_effect=find),
-            patch.object(discovery, "get_libusb1_backend", lambda: bus),
+            patch("usb.backend.libusb1.get_backend", lambda: None),
+            patch("usb.backend.libusb0.get_backend", UsbBus),
+            patch.object(discovery, "get_libusb1_backend", lambda: UsbBus(UsbDongle())),
         ):
             self.assertEqual(find_dongles()[0].product, "YARD Stick One")
 
@@ -219,7 +214,7 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         # Tab takes the first suggestion, so the hint that inserts nothing is last.
         self.assertEqual(await suggested(), ["sim", ""])
         with (
-            patch("usb.core.find", side_effect=NoBackendError("No backend")),
+            patch("usb.backend.libusb1.get_backend", lambda: None),
             patch.object(discovery, "get_libusb1_backend", None),
         ):
             items = await discovery.complete_dongles(

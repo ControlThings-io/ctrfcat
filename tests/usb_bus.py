@@ -8,13 +8,12 @@ import errno
 from array import array
 from collections.abc import Iterator
 from contextlib import contextmanager
-from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from usb.backend import IBackend
-from usb.core import USBError, USBTimeoutError, find
+from usb.core import USBError, USBTimeoutError
 
 from ctrfcat.simulator import SimulatedDongle
 
@@ -87,7 +86,7 @@ class UsbBus(IBackend):
     @contextmanager
     def attached(self) -> Iterator["UsbBus"]:
         """Let every search of pyusb find this bus."""
-        with patch("usb.core.find", partial(find, backend=self)):
+        with patch("usb.backend.libusb1.get_backend", lambda: self):
             yield self
 
     # Interface of a pyusb backend --------------------------------------------

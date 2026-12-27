@@ -128,6 +128,23 @@ class SearchTests(unittest.TestCase):
                 self.assertEqual([item.bits for item in found[-3:]], [frame] * 3)
                 self.assertEqual(found[-1].start, 3 * 56 - start)
 
+    def test_frames_of_a_button_that_is_pressed_twice(self):
+        """The long silence in between is not taken for the pause between frames."""
+        frame = "1110100010001110111010001"
+        pressed = (frame + "0" * 31) * 4
+        data = bits.from_bits(pressed + "0" * 500 + pressed)
+        self.assertEqual(bits.find_gap([data]), 31)
+        found = bits.split_frames(data, 31)
+        self.assertEqual([item.bits for item in found], [frame] * 8)
+
+    def test_frames_between_noise(self):
+        """Noise before and after the signal adds silences of every length."""
+        frame = "1110100010001110111010001"
+        noise = "1".join("0" * length for length in range(1, 60))
+        data = bits.from_bits(noise + (frame + "0" * 31) * 10 + noise)
+        frames = bits.split_frames(data, bits.find_gap([data]))
+        self.assertGreaterEqual([item.bits for item in frames].count(frame), 9)
+
     def test_no_frames(self):
         """Without a pause that stands out, nothing is cut."""
         noise = random.Random(7).randbytes(400)

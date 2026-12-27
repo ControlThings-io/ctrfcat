@@ -1093,7 +1093,7 @@ and serial number.
 - Fix: check the counter, and drop the message when the time is up.
 - ctrfcat: sets idle mode when it stops the dongle, also after Ctrl-C. At the start,
   `Dongle.resetup` reads what is left before it sends anything. After that, the dongle
-  answered in 22 of 22 tries.
+  answered in 36 of 36 tries.
 
 ## Limitations that shaped ctrfcat
 

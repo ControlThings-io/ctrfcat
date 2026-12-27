@@ -58,7 +58,7 @@ needed depends on the system:
 | --- | --- |
 | Linux | libusb 1.0 (`apt install libusb-1.0-0`) and [permission to use the dongle](#linux-permissions) |
 | macOS | None |
-| Windows | The WinUSB driver for the dongle, for example with [Zadig](https://zadig.akeo.ie/) |
+| Windows | None for a YARD Stick One, which asks Windows for the WinUSB driver itself. If `dongle discover` says that the driver is missing, install it with [Zadig](https://zadig.akeo.ie/) |
 
 ### Linux permissions
 

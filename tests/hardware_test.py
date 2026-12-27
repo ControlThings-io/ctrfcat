@@ -20,7 +20,7 @@ from unittest.mock import patch
 import rflib
 from ctui import CommandError
 from support import AppTestCase, eventually
-from usb.core import find
+from usb.backend.libusb1 import get_backend
 
 FREQUENCY = os.environ.get("CTRFCAT_FREQ", "433.92M")
 # The filter is wide enough to lose no packets. Two sync words alone let noise start a
@@ -87,7 +87,7 @@ class HardwareTests(AppTestCase):
     async def asyncSetUp(self):
         """Start both dongles with settings that connect them reliably."""
         await super().asyncSetUp()
-        self.enterContext(patch("usb.core.find", find))
+        self.enterContext(patch("usb.backend.libusb1.get_backend", get_backend))
         self.enterContext(patch("ctrfcat.dongle.READ_TIMEOUT", 100))
         self.first = Rig(self, self.app, 0)
         self.second = Rig(self, await self.open_app(), 1)

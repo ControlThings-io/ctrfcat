@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from ctui.completion import CommandCompleter
 from prompt_toolkit.document import Document
+from usb_bus import UsbBus
 
 from ctrfcat.app import RfcatApp
 from ctrfcat.dongle import Dongle
@@ -89,7 +90,7 @@ class AppTestCase(unittest.IsolatedAsyncioTestCase):
             ("ctrfcat.dongle.READ_TIMEOUT", READ_TIMEOUT),
             ("ctrfcat.discovery.SimulatedDongle", self._simulator),
             # Tests never touch dongles that are plugged into this computer.
-            ("usb.core.find", lambda **_options: []),
+            ("usb.backend.libusb1.get_backend", UsbBus),
         ):
             patcher = patch(name, value)
             patcher.start()

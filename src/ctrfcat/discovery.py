@@ -19,6 +19,7 @@ import usb
 from ctui import CommandError, CommandValidationError, CompletionItem
 from rflib import chipcon_usb
 from tabulate import tabulate
+from usb.backend import libusb1
 from usb.legacy import DeviceHandle
 
 from ctrfcat.formatting import printable
@@ -228,14 +229,17 @@ def _inspect(device: Any) -> tuple[list[str], str]:
 
 
 def _usb_devices() -> list:
-    """Return all USB devices, with the system's libusb or the one we depend on."""
-    try:
-        return list(usb.core.find(find_all=True))
-    except usb.core.NoBackendError as error:
-        backend = get_libusb1_backend and get_libusb1_backend()
-        if not backend:
-            raise CommandError(NO_LIBUSB) from error
-        return list(usb.core.find(find_all=True, backend=backend))
+    """Return all USB devices, with the system's libusb or the one we depend on.
+
+    pyusb alone would also take the outdated libusb 0.1. Other programs install it on
+    Windows, where it finds no dongle that uses the WinUSB driver.
+    """
+    backend = libusb1.get_backend()
+    if not backend and get_libusb1_backend:
+        backend = get_libusb1_backend()
+    if not backend:
+        raise CommandError(NO_LIBUSB)
+    return list(usb.core.find(find_all=True, backend=backend))
 
 
 def find_dongles(

@@ -19,6 +19,8 @@ MAX_REPEAT_BITS = 32_768
 # times longer than the next shorter run of zeros.
 MIN_GAP = 8
 GAP_RATIO = 3
+# Lengths that occur less often than this, compared to the pauses, are left out.
+USUAL = 0.2
 # Fewer pulses than this say little about how bits are encoded.
 MIN_PULSES = 8
 
@@ -290,18 +292,24 @@ def find_gap(payloads: Iterable[bytes]) -> int:
 
     Remotes repeat a short frame, with pauses that last much longer than any low
     pulse inside it. In a recording without a sync word these pauses are the only
-    way to tell where a frame begins.
+    way to tell where a frame begins. Rare lengths don't count: they come from noise,
+    or are the silence until a button is pressed again.
     """
-    lengths = sorted({length for data in payloads for length in low_runs(data)})
-    ratio, gap = max(
-        (
-            (longer / shorter, longer)
-            for shorter, longer in pairwise(lengths)
-            if longer >= MIN_GAP
-        ),
-        default=(0, 0),
+    runs = sum((low_runs(data) for data in payloads), Counter())
+    most = max(
+        (count for length, count in runs.items() if length >= MIN_GAP), default=0
     )
-    return gap if ratio >= GAP_RATIO else 0
+    usual = [length for length in sorted(runs) if runs[length] >= most * USUAL]
+    gaps = [
+        (runs[longer], longer)
+        for shorter, longer in pairwise(usual)
+        if longer >= MIN_GAP and longer >= GAP_RATIO * shorter
+    ]
+    if not gaps:
+        return 0
+    _, gap = max(gaps)
+    # Pauses vary a little.
+    return min(length for length in runs if length > gap / 2)
 
 
 def split_frames(data: bytes, gap: int) -> list[Frame]:
