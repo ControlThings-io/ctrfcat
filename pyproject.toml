@@ -1,0 +1,86 @@
+[project]
+name = "ctrfcat"
+version = "0.1.0"
+description = "ControlThings RFCat: a sub-GHz radio research tool for RfCat dongles, made for penetration testers"
+authors = [{ name = "Justin Searle", email = "justin@controlthings.io" }]
+requires-python = ">=3.11,<4"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+keywords = [
+    "RfCat",
+    "YARD Stick One",
+    "radio",
+    "RF",
+    "sub-GHz",
+    "test",
+    "ICS",
+    "ControlThings",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Manufacturing",
+    "Intended Audience :: Other Audience",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Unix",
+    "Operating System :: POSIX",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Utilities",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: Security",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = [
+    "ctui==1.0.0",
+    "libusb-package>=1.0.26.3,<2; sys_platform == 'win32' or sys_platform == 'darwin'",
+    "pyusb>=1.2.1,<2",
+    "rfcat>=2.0.1,<4",
+    "tabulate>=0.8.9,<0.9",
+]
+
+[project.urls]
+Homepage = "https://www.controlthings.io"
+Repository = "https://github.com/meeas/ctrfcat"
+
+[project.scripts]
+ctrfcat = "ctrfcat.commands:main"
+
+[dependency-groups]
+dev = ["pylint", "black", "isort"]
+
+[build-system]
+requires = ["uv_build>=0.12.3,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = [
+    "CHANGELOG.md",
+    "RELEASE_CHECKLIST.md",
+    "docs/**",
+    "tests/**",
+    "uv.lock",
+]
+
+[tool.black]
+target-version = ["py311"]
+
+[tool.pylint.messages_control]
+# Typed CLI parameters and explicit settings naturally exceed these heuristics.
+disable = ["too-many-arguments", "too-many-positional-arguments", "too-many-instance-attributes", "too-many-locals", "unidiomatic-typecheck"]
+
+[tool.pylint.format]
+max-line-length = "88"
+
+[tool.isort]
+multi_line_output = 3
+include_trailing_comma = true
+force_grid_wrap = 0
+use_parentheses = true
+ensure_newline_before_comments = true
+line_length = 88
