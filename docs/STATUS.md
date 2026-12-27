@@ -20,8 +20,8 @@ Last reconciled: 2026-12-26, with the first pull request.
 | black, isort, pylint | pass |
 | Wheel and sdist, each installed alone and smoke-tested | pass |
 | Terminal UI in tmux, web UI in Chromium, with the simulated dongle | used by hand |
-| A libusb of the operating system on Windows and macOS | not tried; the one that ctrfcat installs works on macOS |
-| Two YARD Stick Ones with firmware `r0606` on Linux and macOS, see below | pass |
+| A libusb 1.0 of the operating system on Windows and macOS | not tried; the one that ctrfcat installs works on both |
+| Two YARD Stick Ones with firmware `r0606` on Linux, macOS, and Windows, see below | pass |
 
 ## Hardware
 
@@ -46,7 +46,12 @@ settings arrived. Around 433 MHz the Mac's surroundings were noisy, at about −
 without a transmitter. There the tests for a free channel and for an OOK remote failed
 most of the time. Pulling out dongles worked as on Linux.
 
-ctrfcat was killed 22 times while packets arrived, and the dongle answered each time
+A laptop with Windows 11 needed no driver either, because the firmware asks for WinUSB.
+The suite passed 6 of 8 times at 868 and 915 MHz, where other signals disturbed it, and
+3 of 3 times at 433.92 MHz after `capture stats` learned to find a remote's frames among
+noise. The Mac has not run it since. Resets and pulling out dongles worked as on Linux.
+
+ctrfcat was killed 36 times on both systems while packets arrived, and the dongle answered each time
 afterwards. Before it read what was left first, the dongle hung (F31).
 
 While two dongles hopped with 300 ms per channel, 14431 of 14440 packets arrived in three
@@ -65,7 +70,7 @@ What remains to know:
 
 1. **Hopping for longer.** Measure when two dongles fall out of step.
 2. **What only a person can check.** [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) lists
-   it: other devices, Windows, and an SDR.
+   it: other devices and an SDR.
 3. **Firmware findings.** The overview in [RFCAT_ISSUES.md](RFCAT_ISSUES.md) says which
    ones the dongles have shown. The others come from reading the source.
 4. **Decisions to confirm.** Entries marked *Chosen* in [DECISIONS.md](DECISIONS.md) were

@@ -15,7 +15,8 @@ CTRFCAT_FREQ=915M uv run python tests/hardware_test.py --reset
 Then work through what is still open below. Write down the firmware build from `dongle
 status`, the operating system, and what failed in STATUS.md. IDs such as F03 refer to
 [RfCat issues](RFCAT_ISSUES.md). Checked items passed with two YARD Stick Ones and
-firmware `r0606` on Linux, and those that depend on the system also on macOS.
+firmware `r0606` on Linux, and those that depend on the system also on macOS and
+Windows.
 
 ## First contact
 
@@ -64,7 +65,8 @@ firmware `r0606` on Linux, and those that depend on the system also on macOS.
 ## Other systems and dongles
 
 - [x] macOS works right after the installation, without installing libusb.
-- [ ] Windows works with the WinUSB driver, which Zadig installs.
+- [x] Windows works with a YARD Stick One right after the installation, also when
+  libusb 0.1 from another program is there.
 - [ ] Any other dongle you have, such as a CC1111EMK, SRF-Stick, or a CC2511 for
   2.4 GHz, passes the first two parts.
 - [x] With two dongles that show the same serial number, `dongle reset` and `dongle

@@ -438,8 +438,8 @@ class SimulatedDongle:
     def _check(self, waiting: bool = False) -> None:
         """Raise pyusb's error for a missing device.
 
-        On Linux, a transfer that waits while a dongle is unplugged fails differently
-        from the ones that come later.
+        On Linux and macOS, a transfer that waits while a dongle is unplugged fails
+        differently from the ones that come later. Windows has one error for both.
         """
         if time.monotonic() >= self._gone:
             if waiting:
