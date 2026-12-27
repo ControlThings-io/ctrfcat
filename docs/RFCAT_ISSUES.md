@@ -112,6 +112,7 @@ cosmetic or rare.
 | [F28](#f28) | A dongle that joins a hopping network does not stay in step | High | yes |
 | [F29](#f29) | After a packet, transmit mode does nothing | High | yes |
 | [F30](#f30) | After some long frames, every packet has wrong content | High | yes |
+| [F31](#f31) | A program that vanishes while packets arrive can hang the dongle | High | once |
 
 ## Suggestions for a fork or for reports
 
@@ -121,8 +122,8 @@ cosmetic or rare.
 2. **A library that can be embedded** needs L01 to L05: raise instead of retrying,
    exiting, or printing, and add `close()`. ctrfcat's `src/ctrfcat/dongle.py` is a
    working example with one reader thread instead of three threads.
-3. **Firmware fixes** need new firmware on every dongle. F03, F04, F25, and F30 matter
-   most, since they hang the dongle or send garbage, and F24, since a working reset
+3. **Firmware fixes** need new firmware on every dongle. F03, F04, F25, F30, and F31
+   matter most, since they hang the dongle or send garbage, and F24, since a working reset
    would make that harmless; F01, F02, F05, and F29 come next, since they affect every
    transmission; F08, F20, and F28 decide whether hopping is usable at all.
 4. **Features worth adding** to the firmware: RSSI, LQI, and the frequency error of
@@ -1072,6 +1073,26 @@ a timeout.
   after a second and has its power-on settings. The dongle needs 2 to 14 seconds to come
   back, and in about 1 of 50 cases the computer did not recognize it until it was
   plugged in again. `dongle reset --usb` resets the USB port instead of the chip.
+
+#### F31
+
+**Waiting for the computer to fetch a message has no time limit.**
+`chipcon_usb.c:139 txdata`
+
+The loop that waits until the previous message was fetched counts down from
+`TXDATA_MAX_WAIT`, but the check of the counter is commented out. A dongle in receive
+mode sends every packet to the computer. If a program ends without setting idle mode,
+nobody fetches them, and the firmware waits inside `txdata` instead of handling commands.
+
+On a YARD Stick One this happened once: nothing read its packets any more while the
+other dongle went on sending, and the next `dongle start` got no answer.
+`dongle reset --usb` made it work again. It should have gone on once the next program
+read the waiting message. Why it did not is not known, and the test was not repeated.
+
+- Fix: check the counter, and drop the message when the time is up.
+- ctrfcat: sets idle mode when it stops the dongle, also after Ctrl-C. A program that is
+  killed can't do that. If the dongle doesn't answer, `dongle start` names
+  `dongle start --safe` and `dongle reset --usb`.
 
 ## Limitations that shaped ctrfcat
 

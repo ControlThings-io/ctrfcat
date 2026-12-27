@@ -33,6 +33,9 @@ firmware `r0606` on Linux.
 - [x] `dongle reset` restores the firmware's defaults, and the dongle still answers. In
   about 1 of 50 cases it had to be plugged in again (F24).
 - [x] `dongle reset --usb` revives a dongle that answers only on endpoint 0 (F20).
+- [ ] Kill ctrfcat during `radio listen` while the other dongle sends, then start it
+  again. This hung a dongle once (F31); note how often, and whether `dongle reset --usb`
+  helps each time.
 
 ## Receiving
 
